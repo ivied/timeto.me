@@ -7,6 +7,7 @@ import androidx.annotation.RequiresApi
 import me.timeto.shared.UnixTime
 import me.timeto.shared.backups.AutoBackup
 import me.timeto.shared.backups.Backup
+import me.timeto.shared.backups.BackupSync
 import me.timeto.shared.reportApi
 
 @RequiresApi(Build.VERSION_CODES.Q) // MediaStore.MediaColumns.RELATIVE_PATH
@@ -43,6 +44,8 @@ object AutoBackupAndroid {
                            ?: throw Exception("AutoBackupAndroid.newBackup() contentResolver.openOutputStream() nullable")
         outputStream.write(autoBackupData.jsonString.toByteArray())
         outputStream.close()
+
+        BackupSync.uploadIfEnabled(autoBackupData.jsonString, autoBackupData.fileName)
 
         ///
 
