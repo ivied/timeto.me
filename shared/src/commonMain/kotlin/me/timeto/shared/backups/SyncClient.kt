@@ -49,7 +49,7 @@ object SyncClient {
                 )
                 val response = client.post("$syncUrl/api/sync/push") {
                     contentType(ContentType.Application.Json)
-                    setBody(Json.encodeToString(PushRequest.serializer(), request))
+                    setBody(Json.encodeToString(request))
                 }
 
                 val status = response.status.value
@@ -162,7 +162,7 @@ object SyncClient {
 
                 val response = client.post("$syncUrl/api/sync/register") {
                     contentType(ContentType.Application.Json)
-                    setBody(Json.encodeToString(DeviceRegisterRequest.serializer(), request))
+                    setBody(Json.encodeToString(request))
                 }
 
                 val status = response.status.value
@@ -240,10 +240,10 @@ object SyncClient {
         return operations
     }
 
-    private fun itemArrayToDataObject(collectionName: String, itemArray: JsonArray): Map<String, Any?> {
+    private fun itemArrayToDataObject(collectionName: String, itemArray: JsonArray): JsonObject {
         // For now, store the raw array as data
         // The server will store it as-is, and we'll parse it back on pull
-        return mapOf("_raw" to itemArray.toString())
+        return JsonObject(mapOf("_raw" to JsonPrimitive(itemArray.toString())))
     }
 
     private suspend fun applyOperations(operations: List<OperationOut>) {
@@ -259,7 +259,7 @@ object SyncClient {
                         when (op.op_type) {
                             "create", "update" -> {
                                 // Extract raw data
-                                val rawData = op.data?.get("_raw") as? String
+                                val rawData = op.data?.get("_raw")?.jsonPrimitive?.content
                                 if (rawData != null) {
                                     val itemJson = Json.parseToJsonElement(rawData)
                                     restoreEntity(entityType, itemJson)
@@ -334,7 +334,7 @@ object SyncClient {
         val op_type: String,
         val entity_type: String,
         val entity_id: String,
-        val data: Map<String, Any?>? = null,
+        val data: JsonObject? = null,
         val timestamp: Double,
         val client_op_id: String? = null
     )
@@ -369,7 +369,7 @@ object SyncClient {
         val op_type: String,
         val entity_type: String,
         val entity_id: String,
-        val data: Map<String, Any?>? = null,
+        val data: JsonObject? = null,
         val timestamp: Double,
         val client_op_id: String? = null,
         val created_at: String
