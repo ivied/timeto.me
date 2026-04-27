@@ -47,6 +47,9 @@ object AutoBackupAndroid {
 
         BackupSync.uploadIfEnabled(autoBackupData.jsonString, autoBackupData.fileName)
 
+        // Pull changes from other devices after successful push
+        me.timeto.shared.backups.SyncClient.pullAndApply()
+
         ///
 
         AutoBackup.upLastTimeCache(autoBackupData.unixTime)
