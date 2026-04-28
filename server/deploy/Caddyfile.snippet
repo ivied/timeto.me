@@ -1,0 +1,26 @@
+# /etc/caddy/Caddyfile snippet for TimeTo sync.
+# Append this block to existing Caddyfile (or include via `import`).
+# Caddy auto-issues Let's Encrypt cert for the domain — no certbot needed.
+
+timeto.kurdy.uk {
+    reverse_proxy 127.0.0.1:8080
+
+    # security headers
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+    }
+
+    # backups can be 5-20 MB
+    request_body {
+        max_size 50MB
+    }
+
+    # quieter access logs for healthcheck
+    @health path /api/health
+    log {
+        output file /var/log/caddy/timeto-sync.log
+    }
+    log_skip @health
+}

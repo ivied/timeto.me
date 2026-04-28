@@ -4,9 +4,10 @@
 
 ## Файлы
 
-- `deploy.sh` — идемпотентный bootstrap-скрипт: ставит prereqs, клонит репо, поднимает docker compose, настраивает nginx + Let's Encrypt + systemd
+- `deploy.sh` — идемпотентный bootstrap-скрипт (apt prereqs → git clone → docker compose up → systemd → nginx + certbot Let's Encrypt). Подходит для чистого VPS.
 - `timeto-sync.service` — systemd unit для автостарта docker-стека
 - `nginx.conf.example` — reverse-proxy с HTTPS и security headers (плейсхолдер `SYNC_DOMAIN` подставляется при деплое)
+- `Caddyfile.snippet` — альтернатива для хоста где уже стоит Caddy (авто-TLS, не нужен certbot и nginx); просто добавить блок в Caddyfile и `caddy reload`
 
 ## Quick start
 
