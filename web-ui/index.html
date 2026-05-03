@@ -1,0 +1,1018 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TimeTo — Web Dashboard</title>
+<style>
+:root {
+  --bg: #1a1a2e;
+  --bg-card: #16213e;
+  --bg-input: #0f3460;
+  --text: #e0e0e0;
+  --text-dim: #8b8b9e;
+  --accent: #e94560;
+  --accent-soft: rgba(233, 69, 96, 0.15);
+  --border: #2a2a4a;
+  --success: #4caf50;
+  --radius: 12px;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  line-height: 1.5;
+}
+
+.container {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+/* Connection Panel */
+.connect-panel {
+  background: var(--bg-card);
+  border-radius: var(--radius);
+  padding: 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--border);
+}
+
+.connect-panel.connected {
+  padding: 8px 16px;
+}
+
+.connect-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.connect-panel input {
+  flex: 1;
+  min-width: 150px;
+  padding: 10px 14px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 14px;
+  outline: none;
+}
+
+.connect-panel input:focus {
+  border-color: var(--accent);
+}
+
+.connect-panel input::placeholder {
+  color: var(--text-dim);
+}
+
+.btn {
+  padding: 10px 18px;
+  border: none;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+  white-space: nowrap;
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: white;
+}
+
+.btn-primary:hover { opacity: 0.85; }
+
+.btn-secondary {
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.btn-secondary:hover { background: #1a4980; }
+
+.btn-small {
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+.connect-status {
+  font-size: 13px;
+  color: var(--text-dim);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.connect-status .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+  display: inline-block;
+}
+
+.file-label {
+  cursor: pointer;
+}
+
+.hidden { display: none !important; }
+
+/* Timer Section */
+.timer-section {
+  background: var(--bg-card);
+  border-radius: var(--radius);
+  padding: 32px 24px;
+  margin-bottom: 16px;
+  text-align: center;
+  border: 1px solid var(--border);
+  position: relative;
+  overflow: hidden;
+}
+
+.timer-section::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: var(--timer-color, var(--accent));
+}
+
+.timer-activity {
+  font-size: 22px;
+  font-weight: 700;
+  margin-bottom: 8px;
+  color: var(--timer-color, var(--accent));
+}
+
+.timer-note {
+  font-size: 14px;
+  color: var(--text-dim);
+  margin-bottom: 16px;
+}
+
+.timer-display {
+  font-size: 64px;
+  font-weight: 200;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 2px;
+  margin-bottom: 20px;
+  color: var(--text);
+}
+
+.timer-display.overtime {
+  color: var(--accent);
+}
+
+.timer-type {
+  font-size: 12px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  margin-bottom: 16px;
+}
+
+.timer-hints {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.timer-hint-btn {
+  padding: 6px 14px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(233, 69, 96, 0.3);
+  border-radius: 20px;
+  color: var(--accent);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.timer-hint-btn:hover {
+  background: rgba(233, 69, 96, 0.3);
+}
+
+/* Goals Bar */
+.goals-section {
+  margin-bottom: 16px;
+}
+
+.goals-section h3 {
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--text-dim);
+  margin-bottom: 10px;
+}
+
+.goals-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.goal-btn {
+  padding: 12px 8px;
+  border-radius: 10px;
+  border: 2px solid transparent;
+  cursor: pointer;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  transition: all 0.2s;
+  word-break: break-word;
+  line-height: 1.3;
+}
+
+.goal-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+}
+
+.goal-btn.active {
+  border-color: white;
+  box-shadow: 0 0 0 1px rgba(255,255,255,0.3);
+}
+
+/* Tasks Section */
+.tasks-section, .history-section {
+  background: var(--bg-card);
+  border-radius: var(--radius);
+  padding: 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--border);
+}
+
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.section-header h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.section-header .count {
+  font-size: 12px;
+  color: var(--text-dim);
+  background: var(--bg-input);
+  padding: 2px 8px;
+  border-radius: 10px;
+}
+
+.task-item {
+  padding: 10px 12px;
+  background: var(--bg);
+  border-radius: 8px;
+  margin-bottom: 6px;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.task-item:last-child { margin-bottom: 0; }
+
+.task-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.task-text {
+  flex: 1;
+}
+
+/* History */
+.history-item {
+  display: flex;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  gap: 12px;
+}
+
+.history-item:last-child { border-bottom: none; }
+
+.history-color {
+  width: 4px;
+  height: 32px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.history-info {
+  flex: 1;
+}
+
+.history-name {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.history-time {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.history-duration {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+  font-size: 13px;
+  text-align: right;
+}
+
+/* Status Bar */
+.status-bar {
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-dim);
+  padding: 8px;
+}
+
+/* Empty state */
+.empty-state {
+  text-align: center;
+  padding: 48px 24px;
+  color: var(--text-dim);
+}
+
+.empty-state h2 {
+  font-size: 20px;
+  margin-bottom: 8px;
+  color: var(--text);
+}
+
+.empty-state p {
+  font-size: 14px;
+}
+
+/* Drop zone */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(26, 26, 46, 0.95);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.drop-overlay.active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.drop-box {
+  border: 3px dashed var(--accent);
+  border-radius: 24px;
+  padding: 64px;
+  text-align: center;
+  font-size: 18px;
+  color: var(--accent);
+}
+
+/* Loading */
+@keyframes pulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
+}
+
+.loading {
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+/* Responsive */
+@media (max-width: 480px) {
+  .timer-display { font-size: 48px; }
+  .timer-activity { font-size: 18px; }
+  .goals-grid { grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); }
+}
+</style>
+</head>
+<body>
+
+<div class="drop-overlay" id="dropOverlay">
+  <div class="drop-box">📂 Drop backup.json here</div>
+</div>
+
+<div class="container">
+  <!-- Connection Panel -->
+  <div class="connect-panel" id="connectPanel">
+    <div class="connect-row" id="connectForm">
+      <input type="text" id="serverUrl" placeholder="Sync server URL (e.g. http://localhost:8420)">
+      <input type="password" id="serverToken" placeholder="Bearer token">
+      <button class="btn btn-primary" onclick="connectServer()">Connect</button>
+      <label class="btn btn-secondary file-label">
+        📂 Load File
+        <input type="file" accept=".json" onchange="loadFile(event)" class="hidden">
+      </label>
+    </div>
+    <div class="connect-row hidden" id="connectedBar">
+      <div class="connect-status">
+        <span class="dot"></span>
+        <span id="connectInfo">Connected</span>
+      </div>
+      <button class="btn btn-secondary btn-small" onclick="refreshData()">🔄 Refresh</button>
+      <button class="btn btn-secondary btn-small" onclick="disconnect()">Disconnect</button>
+    </div>
+  </div>
+
+  <!-- Main Content (hidden until data loaded) -->
+  <div id="mainContent" class="hidden">
+    <!-- Timer -->
+    <div class="timer-section" id="timerSection">
+      <div class="timer-activity" id="timerActivity">—</div>
+      <div class="timer-note hidden" id="timerNote"></div>
+      <div class="timer-type" id="timerType"></div>
+      <div class="timer-display" id="timerDisplay">00:00</div>
+      <div class="timer-hints" id="timerHints"></div>
+    </div>
+
+    <!-- Goals -->
+    <div class="goals-section">
+      <h3>Activities</h3>
+      <div class="goals-grid" id="goalsGrid"></div>
+    </div>
+
+    <!-- Today Tasks -->
+    <div class="tasks-section" id="tasksSection">
+      <div class="section-header">
+        <h3>📋 Today</h3>
+        <span class="count" id="taskCount">0</span>
+      </div>
+      <div id="tasksList"></div>
+    </div>
+
+    <!-- History -->
+    <div class="history-section">
+      <div class="section-header">
+        <h3>📊 History</h3>
+        <span class="count" id="historyCount">0</span>
+      </div>
+      <div id="historyList"></div>
+    </div>
+  </div>
+
+  <!-- Empty State -->
+  <div class="empty-state" id="emptyState">
+    <h2>⏱ TimeTo Web Dashboard</h2>
+    <p>Connect to your sync server or drop a backup.json file to get started.</p>
+  </div>
+
+  <!-- Status Bar -->
+  <div class="status-bar" id="statusBar"></div>
+</div>
+
+<script>
+// ── State ──────────────────────────────────────────
+let backupData = null;
+let serverConfig = null; // {url, token}
+let readOnly = false;
+let timerInterval = null;
+let refreshInterval = null;
+
+// ── Init ───────────────────────────────────────────
+(function init() {
+  // Restore saved config
+  const saved = localStorage.getItem('timeto_server');
+  if (saved) {
+    try {
+      const cfg = JSON.parse(saved);
+      document.getElementById('serverUrl').value = cfg.url || '';
+      document.getElementById('serverToken').value = cfg.token || '';
+    } catch(e) {}
+  }
+
+  // Drag & drop
+  document.addEventListener('dragover', e => {
+    e.preventDefault();
+    document.getElementById('dropOverlay').classList.add('active');
+  });
+  document.addEventListener('dragleave', e => {
+    if (!e.relatedTarget) {
+      document.getElementById('dropOverlay').classList.remove('active');
+    }
+  });
+  document.addEventListener('drop', e => {
+    e.preventDefault();
+    document.getElementById('dropOverlay').classList.remove('active');
+    const file = e.dataTransfer.files[0];
+    if (file) readJsonFile(file);
+  });
+})();
+
+// ── Connection ─────────────────────────────────────
+async function connectServer() {
+  const url = document.getElementById('serverUrl').value.trim().replace(/\/+$/, '');
+  const token = document.getElementById('serverToken').value.trim();
+
+  if (!url) return alert('Please enter a server URL');
+
+  try {
+    const headers = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    const res = await fetch(`${url}/backup/latest`, { headers });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const data = await res.json();
+    serverConfig = { url, token };
+    readOnly = false;
+
+    localStorage.setItem('timeto_server', JSON.stringify(serverConfig));
+
+    showConnected(`${url}`);
+    setBackupData(data);
+    startAutoRefresh();
+  } catch (err) {
+    alert(`Connection failed: ${err.message}`);
+  }
+}
+
+function disconnect() {
+  serverConfig = null;
+  readOnly = false;
+  backupData = null;
+  stopAutoRefresh();
+  stopTimer();
+
+  document.getElementById('connectForm').classList.remove('hidden');
+  document.getElementById('connectedBar').classList.add('hidden');
+  document.getElementById('connectPanel').classList.remove('connected');
+  document.getElementById('mainContent').classList.add('hidden');
+  document.getElementById('emptyState').classList.remove('hidden');
+  document.getElementById('statusBar').textContent = '';
+}
+
+async function refreshData() {
+  if (!serverConfig) return;
+  try {
+    const headers = {};
+    if (serverConfig.token) headers['Authorization'] = `Bearer ${serverConfig.token}`;
+    const res = await fetch(`${serverConfig.url}/backup/latest`, { headers });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    setBackupData(data);
+  } catch (err) {
+    console.error('Refresh failed:', err);
+  }
+}
+
+function startAutoRefresh() {
+  stopAutoRefresh();
+  refreshInterval = setInterval(refreshData, 30000);
+}
+
+function stopAutoRefresh() {
+  if (refreshInterval) {
+    clearInterval(refreshInterval);
+    refreshInterval = null;
+  }
+}
+
+function showConnected(info) {
+  document.getElementById('connectForm').classList.add('hidden');
+  document.getElementById('connectedBar').classList.remove('hidden');
+  document.getElementById('connectPanel').classList.add('connected');
+  document.getElementById('connectInfo').textContent = info;
+}
+
+// ── File Loading ───────────────────────────────────
+function loadFile(event) {
+  const file = event.target.files[0];
+  if (file) readJsonFile(file);
+}
+
+function readJsonFile(file) {
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const data = JSON.parse(e.target.result);
+      readOnly = true;
+      serverConfig = null;
+      showConnected(`📂 ${file.name} (read-only)`);
+      setBackupData(data);
+    } catch (err) {
+      alert('Invalid JSON file');
+    }
+  };
+  reader.readAsText(file);
+}
+
+// ── Data Processing ────────────────────────────────
+function setBackupData(data) {
+  backupData = data;
+  document.getElementById('emptyState').classList.add('hidden');
+  document.getElementById('mainContent').classList.remove('hidden');
+  render();
+  startTimer();
+  updateStatus();
+}
+
+function getGoals() {
+  return (backupData.goals || []).map(g => ({
+    id: g[0],
+    parent_id: g[1],
+    type_id: g[2],
+    name: cleanTextFeatures(g[3]),
+    rawName: g[3],
+    seconds: g[4],
+    timer: g[5],
+    color_rgba: g[9] || '233,69,96,255',
+    timer_hints: g[13] || '',
+  }));
+}
+
+function getIntervals() {
+  return (backupData.intervals || []).map(i => ({
+    id: i[0],
+    timer: i[1],
+    note: i[2],
+    goal_id: i[3],
+  }));
+}
+
+function getTasks() {
+  return (backupData.tasks || []).map(t => ({
+    id: t[0],
+    text: cleanTextFeatures(t[1]),
+    rawText: t[1],
+    folder_id: t[2],
+  }));
+}
+
+function getTaskFolders() {
+  return (backupData.task_folders || []).map(f => ({
+    id: f[0],
+    name: f[1],
+    sort: f[2],
+  }));
+}
+
+function cleanTextFeatures(text) {
+  if (!text) return '';
+  // Remove text features like #c[...] #s[...] etc
+  return text.replace(/#[a-z]\[[^\]]*\]/g, '').trim();
+}
+
+function goalColor(rgba) {
+  const parts = rgba.split(',').map(Number);
+  return `rgba(${parts[0]},${parts[1]},${parts[2]},${(parts[3] || 255) / 255})`;
+}
+
+function goalColorBg(rgba, alpha = 0.15) {
+  const parts = rgba.split(',').map(Number);
+  return `rgba(${parts[0]},${parts[1]},${parts[2]},${alpha})`;
+}
+
+// ── Rendering ──────────────────────────────────────
+function render() {
+  renderTimer();
+  renderGoals();
+  renderTasks();
+  renderHistory();
+}
+
+function renderTimer() {
+  const intervals = getIntervals();
+  const goals = getGoals();
+
+  if (intervals.length === 0) {
+    document.getElementById('timerActivity').textContent = 'No data';
+    document.getElementById('timerDisplay').textContent = '--:--';
+    return;
+  }
+
+  const current = intervals[0]; // most recent
+  const goal = goals.find(g => g.id === current.goal_id);
+
+  const activityName = goal ? goal.name : 'Unknown';
+  const color = goal ? goalColor(goal.color_rgba) : 'var(--accent)';
+
+  document.getElementById('timerActivity').textContent = activityName;
+  document.getElementById('timerActivity').style.color = color;
+  document.getElementById('timerSection').style.setProperty('--timer-color', color);
+
+  // Note
+  const noteEl = document.getElementById('timerNote');
+  if (current.note) {
+    noteEl.textContent = cleanTextFeatures(current.note);
+    noteEl.classList.remove('hidden');
+  } else {
+    noteEl.classList.add('hidden');
+  }
+
+  // Timer type
+  const typeEl = document.getElementById('timerType');
+  if (current.timer > 0) {
+    typeEl.textContent = `⏱ Countdown · ${formatDuration(current.timer)}`;
+  } else if (current.timer === 0) {
+    typeEl.textContent = '⏱ Stopwatch';
+  } else {
+    typeEl.textContent = `⏱ Stopwatch +${formatDuration(Math.abs(current.timer))}`;
+  }
+
+  // Timer hints from goal
+  const hintsEl = document.getElementById('timerHints');
+  hintsEl.innerHTML = '';
+  if (goal && goal.timer_hints) {
+    try {
+      const hints = JSON.parse(goal.timer_hints);
+      if (Array.isArray(hints) && hints.length > 0) {
+        hints.forEach(h => {
+          const btn = document.createElement('button');
+          btn.className = 'timer-hint-btn';
+          btn.textContent = formatDuration(h);
+          btn.style.borderColor = goalColorBg(goal.color_rgba, 0.4);
+          btn.style.color = color;
+          btn.style.background = goalColorBg(goal.color_rgba, 0.15);
+          if (readOnly) {
+            btn.style.opacity = '0.5';
+            btn.style.cursor = 'default';
+          } else {
+            btn.onclick = () => startNewInterval(goal.id, h, current.note);
+          }
+          hintsEl.appendChild(btn);
+        });
+      }
+    } catch(e) {}
+  }
+
+  updateTimerDisplay();
+}
+
+function updateTimerDisplay() {
+  const intervals = getIntervals();
+  if (intervals.length === 0) return;
+
+  const current = intervals[0];
+  const now = Math.floor(Date.now() / 1000);
+  const elapsed = now - current.id;
+
+  const displayEl = document.getElementById('timerDisplay');
+
+  if (current.timer > 0) {
+    // Countdown
+    const remaining = current.timer - elapsed;
+    if (remaining > 0) {
+      displayEl.textContent = formatTime(remaining);
+      displayEl.classList.remove('overtime');
+    } else {
+      // Show overtime, but cap the display at hours:mm:ss
+      const overtime = Math.abs(remaining);
+      displayEl.textContent = '+' + formatTime(Math.min(overtime, 359999)); // cap at 99:59:59
+      displayEl.classList.add('overtime');
+    }
+  } else {
+    // Count up
+    const extra = current.timer === 0 ? 0 : Math.abs(current.timer);
+    const total = elapsed + extra;
+    displayEl.textContent = formatTime(Math.min(total, 359999)); // cap at 99:59:59
+    displayEl.classList.remove('overtime');
+  }
+}
+
+function renderGoals() {
+  const goals = getGoals();
+  const intervals = getIntervals();
+  const currentGoalId = intervals.length > 0 ? intervals[0].goal_id : null;
+
+  const grid = document.getElementById('goalsGrid');
+  grid.innerHTML = '';
+
+  // Only show top-level goals (parent_id == null) and non-"Other" type
+  const topGoals = goals.filter(g => g.parent_id == null);
+
+  topGoals.forEach(goal => {
+    const btn = document.createElement('button');
+    btn.className = 'goal-btn' + (goal.id === currentGoalId ? ' active' : '');
+    btn.textContent = goal.name;
+    btn.style.background = goalColorBg(goal.color_rgba, 0.2);
+    btn.style.color = goalColor(goal.color_rgba);
+    if (goal.id === currentGoalId) {
+      btn.style.borderColor = goalColor(goal.color_rgba);
+    }
+    if (!readOnly) {
+      btn.onclick = () => switchToGoal(goal);
+    } else {
+      btn.style.cursor = 'default';
+    }
+    grid.appendChild(btn);
+  });
+}
+
+function renderTasks() {
+  const tasks = getTasks().filter(t => t.folder_id === 1); // Today
+  const section = document.getElementById('tasksSection');
+  const list = document.getElementById('tasksList');
+  const count = document.getElementById('taskCount');
+
+  count.textContent = tasks.length;
+
+  if (tasks.length === 0) {
+    section.classList.add('hidden');
+    return;
+  }
+  section.classList.remove('hidden');
+
+  list.innerHTML = '';
+  tasks.forEach(task => {
+    const div = document.createElement('div');
+    div.className = 'task-item';
+    div.innerHTML = `<span class="task-dot"></span><span class="task-text">${escapeHtml(task.text)}</span>`;
+    list.appendChild(div);
+  });
+}
+
+function renderHistory() {
+  const intervals = getIntervals().slice(0, 25);
+  const goals = getGoals();
+  const list = document.getElementById('historyList');
+  const count = document.getElementById('historyCount');
+
+  count.textContent = intervals.length;
+  list.innerHTML = '';
+
+  for (let i = 0; i < intervals.length; i++) {
+    const interval = intervals[i];
+    const goal = goals.find(g => g.id === interval.goal_id);
+    const color = goal ? goalColor(goal.color_rgba) : 'var(--accent)';
+    const name = goal ? goal.name : 'Unknown';
+
+    // Duration: from this interval start to next interval start (or now)
+    const start = interval.id;
+    const end = i === 0 ? Math.floor(Date.now() / 1000) : intervals[i - 1].id;
+    const duration = end - start;
+
+    const startDate = new Date(start * 1000);
+    const timeStr = startDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const dateStr = startDate.toLocaleDateString([], { month: 'short', day: 'numeric' });
+
+    const div = document.createElement('div');
+    div.className = 'history-item';
+    div.innerHTML = `
+      <div class="history-color" style="background:${color}"></div>
+      <div class="history-info">
+        <div class="history-name">${escapeHtml(name)}</div>
+        <div class="history-time">${dateStr} ${timeStr}${interval.note ? ' · ' + escapeHtml(cleanTextFeatures(interval.note)) : ''}</div>
+      </div>
+      <div class="history-duration">${formatDuration(duration)}</div>
+    `;
+    list.appendChild(div);
+  }
+}
+
+// ── Actions ────────────────────────────────────────
+async function switchToGoal(goal) {
+  if (readOnly || !serverConfig) return;
+
+  const now = Math.floor(Date.now() / 1000);
+
+  // Create new interval
+  const newInterval = [now, goal.timer, null, goal.id];
+
+  // Add to beginning of intervals array (most recent first)
+  backupData.intervals.unshift(newInterval);
+  backupData.time = now;
+
+  render();
+  startTimer();
+
+  // POST back
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (serverConfig.token) headers['Authorization'] = `Bearer ${serverConfig.token}`;
+    await fetch(`${serverConfig.url}/backup`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(backupData),
+    });
+    updateStatus('Synced');
+  } catch (err) {
+    console.error('Sync failed:', err);
+    updateStatus('Sync failed');
+  }
+}
+
+async function startNewInterval(goalId, timer, note) {
+  if (readOnly || !serverConfig) return;
+
+  const now = Math.floor(Date.now() / 1000);
+  const newInterval = [now, timer, note, goalId];
+
+  backupData.intervals.unshift(newInterval);
+  backupData.time = now;
+
+  render();
+  startTimer();
+
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (serverConfig.token) headers['Authorization'] = `Bearer ${serverConfig.token}`;
+    await fetch(`${serverConfig.url}/backup`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(backupData),
+    });
+    updateStatus('Synced');
+  } catch (err) {
+    console.error('Sync failed:', err);
+    updateStatus('Sync failed');
+  }
+}
+
+// ── Timer ──────────────────────────────────────────
+function startTimer() {
+  stopTimer();
+  timerInterval = setInterval(updateTimerDisplay, 1000);
+}
+
+function stopTimer() {
+  if (timerInterval) {
+    clearInterval(timerInterval);
+    timerInterval = null;
+  }
+}
+
+// ── Helpers ────────────────────────────────────────
+function formatTime(seconds) {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+
+  if (h > 0) {
+    return `${h}:${pad(m)}:${pad(s)}`;
+  }
+  return `${pad(m)}:${pad(s)}`;
+}
+
+function formatDuration(seconds) {
+  if (seconds < 0) seconds = 0;
+  if (seconds < 60) return `${seconds}s`;
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  if (h > 24) {
+    const d = Math.floor(h / 24);
+    const rh = h % 24;
+    return rh > 0 ? `${d}d ${rh}h` : `${d}d`;
+  }
+  if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  return `${m}m`;
+}
+
+function pad(n) {
+  return String(n).padStart(2, '0');
+}
+
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+
+function updateStatus(extra) {
+  const bar = document.getElementById('statusBar');
+  const parts = [];
+
+  if (backupData) {
+    const t = backupData.time;
+    if (t) {
+      const d = new Date(t * 1000);
+      parts.push(`Last backup: ${d.toLocaleString()}`);
+    }
+    const device = backupData.system?.device;
+    if (device) parts.push(device);
+
+    if (readOnly) parts.push('📂 Read-only');
+  }
+
+  if (extra) parts.push(extra);
+
+  bar.textContent = parts.join(' · ');
+}
+</script>
+</body>
+</html>
