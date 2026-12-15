@@ -164,14 +164,17 @@ def create_interval(
     activity_id: Any,
     note: Optional[str] = None,
     time: Optional[int] = None,
+    source: str = "web",
+    entry_id: Optional[int] = None,
 ) -> int:
     """Start an activity now, or add an interval in the past. Returns the interval id in the timeline."""
     now = int(clock.time())
     activity_id = _check_activity(conn, activity_id)
     time = _check_time(conn, time if time is not None else now)
     cur = conn.execute(
-        "INSERT INTO commands (created_at, op, time, activity_id, note) VALUES (?, 'create', ?, ?, ?)",
-        (now, time, activity_id, notes.with_text(None, note)),
+        "INSERT INTO commands (created_at, op, time, activity_id, note, source, entry_id) "
+        "VALUES (?, 'create', ?, ?, ?, ?, ?)",
+        (now, time, activity_id, notes.with_text(None, note), source, entry_id),
     )
     rebuild_view(conn)
     return -int(cur.lastrowid)
@@ -183,6 +186,8 @@ def update_interval(
     activity_id: Any = _UNSET,
     note: Any = _UNSET,
     time: Any = _UNSET,
+    source: str = "web",
+    entry_id: Optional[int] = None,
 ) -> None:
     """Change the activity, the note text or the start of an interval."""
     row = _view_row(conn, interval_id)
@@ -211,14 +216,19 @@ def update_interval(
             )
         else:
             conn.execute(
-                "INSERT INTO commands (created_at, op, target_id, time, activity_id, note) "
-                "VALUES (?, 'update', ?, ?, ?, ?)",
-                (now, interval_id, new_time, new_activity, new_note),
+                "INSERT INTO commands (created_at, op, target_id, time, activity_id, note, source, entry_id) "
+                "VALUES (?, 'update', ?, ?, ?, ?, ?, ?)",
+                (now, interval_id, new_time, new_activity, new_note, source, entry_id),
             )
     rebuild_view(conn)
 
 
-def delete_interval(conn: sqlite3.Connection, interval_id: int) -> None:
+def delete_interval(
+    conn: sqlite3.Connection,
+    interval_id: int,
+    source: str = "web",
+    entry_id: Optional[int] = None,
+) -> None:
     _view_row(conn, interval_id)
     if conn.execute("SELECT COUNT(*) AS n FROM intervals").fetchone()["n"] <= 1:
         raise CommandError("Единственную запись удалить нельзя", status=409)
@@ -234,7 +244,8 @@ def delete_interval(conn: sqlite3.Connection, interval_id: int) -> None:
             (now, interval_id),
         )
         conn.execute(
-            "INSERT INTO commands (created_at, op, target_id) VALUES (?, 'delete', ?)", (now, interval_id)
+            "INSERT INTO commands (created_at, op, target_id, source, entry_id) VALUES (?, 'delete', ?, ?, ?)",
+            (now, interval_id, source, entry_id),
         )
     rebuild_view(conn)
 

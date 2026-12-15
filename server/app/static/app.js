@@ -93,6 +93,14 @@ function fmtStamp(ts, tz) {
   }).format(new Date(ts * 1000));
 }
 
+// Unix seconds -> { date: "2026-12-14", time: "22:11" } in the owner's time zone.
+function tsParts(ts, tz) {
+  const text = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(new Date(ts * 1000));
+  return { date: text.slice(0, 10), time: text.slice(11, 16) };
+}
+
 function fmtDay(date) {
   return new Intl.DateTimeFormat("ru-RU", { timeZone: "UTC", weekday: "short", day: "numeric", month: "long" })
     .format(new Date(`${date}T00:00:00Z`));
@@ -119,6 +127,7 @@ const state = {
   activities: [],
   today: null,       // timeline of the current day
   server: null,
+  agent: null,       // proposals waiting for an answer, the switch
   clockSkew: 0,      // server seconds minus browser seconds
   report: { mode: "day", date: null },
   busy: false,
@@ -144,14 +153,16 @@ async function guarded(action) {
 // --- tab: now ---
 
 async function loadNow() {
-  const [timeline, activities, server] = await Promise.all([
+  const [timeline, activities, server, agent] = await Promise.all([
     api("/api/timeline?live=1"),
     api("/api/activities"),
     api("/api/web/server"),
+    api("/api/web/agent"),
   ]);
   state.today = timeline;
   state.activities = activities.activities;
   state.server = server;
+  state.agent = agent;
   state.clockSkew = server.now - Date.now() / 1000;
   if (!state.report.date) state.report.date = timeline.from;
   renderNow();
@@ -183,6 +194,8 @@ function renderNow() {
     );
   }
 
+  for (const proposal of state.agent.proposals) root.append(proposalCard(proposal));
+
   const current = today.intervals.find((i) => i.is_running);
   const timer = el("div", { class: "now-timer", id: "now-timer" }, "");
   root.append(
@@ -198,6 +211,10 @@ function renderNow() {
             current.note && el("div", {}, current.note),
             el("div", { class: "muted small" }, `с ${isoTime(current.interval_start)}` +
               (isoDate(current.interval_start) !== today.from ? `, ${fmtDay(isoDate(current.interval_start))}` : "")),
+            current.auto && el("div", { class: "auto-line" },
+              el("span", { class: "chip" }, "авто"),
+              el("span", { class: "grow small" }, current.auto.reason || "Записано агентом"),
+              el("button", { class: "btn", onclick: () => cancelAuto(current.auto.entry_id) }, "Отменить")),
           ]
         : el("div", { class: "muted" }, "Ничего не идёт"),
       el("div", { class: "muted small", style: "margin-top:8px" },
@@ -248,10 +265,81 @@ function intervalRow(interval) {
     el("span", { class: "time" }, isoTime(interval.start)),
     dot((activityById(interval.activity_id) || {}).color),
     el("span", { class: "grow" },
-      el("div", { class: "ellipsis" }, interval.activity || "Без активности"),
+      el("div", { class: "row", style: "gap:8px" },
+        el("span", { class: "ellipsis" }, interval.activity || "Без активности"),
+        interval.auto && el("span", { class: "chip" }, "авто")),
       interval.note && el("div", { class: "muted small ellipsis" }, interval.note),
       interval.is_pending && el("div", { class: "pending small" }, "ждёт телефон")),
     el("span", { class: "dur" }, interval.is_running ? `идёт ${fmtDur(interval.seconds)}` : fmtDur(interval.seconds)));
+}
+
+function cancelAuto(entryId) {
+  return guarded(async () => {
+    await api(`/api/web/agent/entries/${entryId}/cancel`, { method: "POST" });
+    if ($("#dialog").open) $("#dialog").close();
+    await refresh();
+    toast("Авто-запись отменена");
+  });
+}
+
+function proposalText(proposal) {
+  const tz = state.server.tz;
+  const activity = activityById(proposal.activity_id);
+  const start = tsParts(proposal.start, tz);
+  const day = start.date !== state.today.from ? `, ${fmtDay(start.date)}` : "";
+  const until = proposal.end ? ` до ${tsParts(proposal.end, tz).time}` : "";
+  return `${activity ? activity.path.join(" / ") : "Активность"} с ${start.time}${until}${day}`;
+}
+
+// "Switch to X since 14:05?": yes, yes with changes, no.
+function proposalCard(proposal) {
+  const answer = (path, body) => guarded(async () => {
+    await api(`/api/web/proposals/${proposal.id}/${path}`, { method: "POST", body: body || {} });
+    await refresh();
+  });
+  return el("div", { class: "card proposal" },
+    el("div", { class: "muted small" }, "Предложение"),
+    el("div", { class: "proposal-title" }, proposalText(proposal)),
+    proposal.reason && el("div", { class: "muted small" }, proposal.reason),
+    el("div", { class: "actions" },
+      el("button", { class: "btn primary", onclick: () => answer("accept") }, "Да"),
+      el("button", { class: "btn", onclick: () => openProposalDialog(proposal) }, "Изменить"),
+      el("button", { class: "btn", onclick: () => answer("reject") }, "Нет")));
+}
+
+function openProposalDialog(proposal) {
+  const dialog = $("#dialog");
+  const tz = state.server.tz;
+  const offset = isoOffset(state.today.now);
+  const start = tsParts(proposal.start, tz);
+  const select = el("select", { id: "dlg-activity" }, liveActivities().map((a) =>
+    el("option", { value: a.id, selected: proposal.activity_id === a.id }, a.path.join(" / "))));
+  const date = el("input", { type: "date", id: "dlg-date", value: start.date, max: isoDate(state.today.now) });
+  const time = el("input", { type: "time", id: "dlg-time", value: start.time });
+  const close = () => dialog.close();
+  const save = () => guarded(async () => {
+    const body = {};
+    if (Number(select.value) !== proposal.activity_id) body.activity_id = Number(select.value);
+    if (date.value !== start.date || time.value !== start.time) {
+      const ts = toUnix(date.value, time.value, offset);
+      if (Number.isNaN(ts)) throw new Error("Укажите дату и время");
+      body.start = ts;
+    }
+    await api(`/api/web/proposals/${proposal.id}/accept`, { method: "POST", body });
+    close();
+    await refresh();
+  });
+  dialog.replaceChildren(
+    el("h3", {}, "Да, но иначе"),
+    proposal.reason && el("div", { class: "muted small" }, proposal.reason),
+    el("label", { for: "dlg-activity" }, "Активность"), select,
+    el("div", { class: "two" },
+      el("div", {}, el("label", { for: "dlg-date" }, "Дата начала"), date),
+      el("div", {}, el("label", { for: "dlg-time" }, "Время начала"), time)),
+    el("div", { class: "actions" },
+      el("button", { class: "btn primary", onclick: save }, "Записать"),
+      el("button", { class: "btn", onclick: close }, "Отмена")));
+  dialog.showModal();
 }
 
 // Add a past interval (interval === null) or edit an existing one.
@@ -291,7 +379,15 @@ function openIntervalDialog(interval) {
 
   dialog.replaceChildren(
     el("h3", {}, interval ? "Запись" : "Добавить запись"),
-    el("div", { class: "muted small" }, "Запись длится до начала следующей."),
+    interval && interval.auto
+      ? el("div", { class: "auto-box" },
+          el("div", { class: "row", style: "gap:8px" },
+            el("span", { class: "chip" }, "авто"),
+            el("span", { class: "small" }, interval.auto.origin === "proposal" ? "Вы приняли предложение агента" : "Записано агентом")),
+          interval.auto.reason && el("div", { class: "small", style: "margin-top:6px" }, interval.auto.reason),
+          el("div", { class: "actions", style: "margin-top:10px" },
+            el("button", { class: "btn danger", onclick: () => cancelAuto(interval.auto.entry_id) }, "Отменить авто-запись")))
+      : el("div", { class: "muted small" }, "Запись длится до начала следующей."),
     el("label", { for: "dlg-activity" }, "Активность"), select,
     el("div", { class: "two" },
       el("div", {}, el("label", { for: "dlg-date" }, "Дата начала"), date),
@@ -380,12 +476,20 @@ function renderReport(summary, timeline) {
 // --- tab: server ---
 
 async function loadServer() {
-  state.server = await api("/api/web/server");
+  [state.server, state.agent] = await Promise.all([api("/api/web/server"), api("/api/web/agent")]);
   renderServer();
 }
 
 const COMMAND_OPS = { create: "Новая запись", update: "Правка записи", delete: "Удаление записи" };
 const COMMAND_STATUS = { pending: "ждёт телефон", applied: "применено", failed: "не применено" };
+const ENTRY_STATUS = {
+  pending: "ждёт телефон", applied: "записано", failed: "телефон не принял",
+  changed_by_user: "вы изменили", cancelled_by_user: "вы отменили", withdrawn: "агент отозвал",
+};
+const PROPOSAL_STATUS = {
+  pending: "ждёт ответа", accepted: "принято", rejected: "отклонено",
+  expired: "истекло", superseded: "заменено новым", withdrawn: "агент отозвал",
+};
 
 function renderServer() {
   const root = $("#tab-server");
@@ -403,6 +507,8 @@ function renderServer() {
       el("code", { class: "secret" }, t.sync_token),
       el("label", {}, "Токен только для чтения (агентам)"),
       t.read_token ? el("code", { class: "secret" }, t.read_token) : el("div", { class: "muted small" }, "Не задан на сервере"),
+      el("label", {}, "Токен агента (чтение, свои записи и предложения)"),
+      t.agent_token ? el("code", { class: "secret" }, t.agent_token) : el("div", { class: "muted small" }, "Не задан на сервере"),
     );
   });
 
@@ -425,14 +531,18 @@ function renderServer() {
       tokensBox,
       tokensButton),
 
-    el("h2", {}, "Изменения с веба"),
+    el("h2", {}, "Агент"),
+    agentCard(),
+
+    el("h2", {}, "Изменения с веба и от агента"),
     el("div", { class: "list" },
       s.commands.length
         ? s.commands.map((c) =>
             el("div", { class: "item" },
               el("span", { class: "grow" },
                 el("div", {}, COMMAND_OPS[c.op] || c.op,
-                  c.activity_id !== null && activityById(c.activity_id) ? `: ${activityById(c.activity_id).name}` : ""),
+                  c.activity_id !== null && activityById(c.activity_id) ? `: ${activityById(c.activity_id).name}` : "",
+                  c.source === "agent" && el("span", { class: "chip", style: "margin-left:8px" }, "авто")),
                 el("div", { class: c.status === "applied" ? "muted small" : "pending small" },
                   `${fmtStamp(c.created_at, s.tz)} · ${COMMAND_STATUS[c.status] || c.status}`),
                 c.error && el("div", { class: "muted small" }, c.error)),
@@ -475,6 +585,40 @@ function renderServer() {
                 `новых ${r.created} · изменено ${r.updated} · удалено ${r.deleted}`)))
         : el("div", { class: "empty" }, "Выгрузок не было")),
   );
+}
+
+function agentCard() {
+  const a = state.agent;
+  const tz = state.server.tz;
+  const toggle = el("input", { type: "checkbox", id: "agent-enabled", checked: a.enabled });
+  toggle.addEventListener("change", () => guarded(async () => {
+    await api("/api/web/agent", { method: "PUT", body: { enabled: toggle.checked } });
+    await loadServer();
+    toast(toggle.checked ? "Агенту разрешено писать" : "Агент только читает");
+  }));
+  const span = (item) => {
+    const start = tsParts(item.start, tz);
+    return `${start.time}${item.end ? "–" + tsParts(item.end, tz).time : ""}, ${fmtDay(start.date)}`;
+  };
+  const rows = [
+    ...a.recent_proposals.map((p) => ({ at: p.created_at, kind: "Предложение", item: p, status: PROPOSAL_STATUS[p.status] || p.status, open: p.status === "pending" })),
+    ...a.recent_entries.filter((e) => e.origin === "agent").map((e) => ({ at: e.created_at, kind: "Запись", item: e, status: ENTRY_STATUS[e.status] || e.status, open: e.status === "pending" })),
+  ].sort((x, y) => y.at - x.at).slice(0, 15);
+  return el("div", {},
+    el("div", { class: "card" },
+      el("label", { class: "switch", for: "agent-enabled" }, toggle,
+        el("span", {}, "Разрешить агенту записи и предложения")),
+      el("div", { class: "muted small", style: "margin-top:8px" },
+        a.enabled ? "Агент пишет записи сам и присылает предложения." : "Выключено: агент только читает.",
+        a.has_token ? "" : " Токен агента на сервере не задан, так что писать пока некому.")),
+    rows.length
+      ? el("div", { class: "list", style: "margin-top:8px" }, rows.map((r) =>
+          el("div", { class: "item" },
+            el("span", { class: "grow" },
+              el("div", {}, `${r.kind}: ${(activityById(r.item.activity_id) || { name: "?" }).name}, ${span(r.item)}`),
+              r.item.reason && el("div", { class: "muted small" }, r.item.reason),
+              el("div", { class: r.open ? "pending small" : "muted small" }, r.status)))))
+      : null);
 }
 
 // --- shell ---

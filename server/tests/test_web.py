@@ -7,7 +7,7 @@ import pytest
 
 from app import notes
 
-from .conftest import DAY, DAY_SNAPSHOT_AT, READ, WEB, WEB_KEY, WRITE, snapshot, ts
+from .conftest import AGENT, DAY, DAY_SNAPSHOT_AT, READ, WEB, WEB_KEY, WRITE, snapshot, ts
 
 H = 3600
 MORNING = ts("2026-12-11 08:00")  # after the snapshot of the fixture day
@@ -291,7 +291,11 @@ def test_server_page_data(web):
     assert len(info["backups"]) == 1
 
     tokens = web.get("/api/web/tokens").json()
-    assert tokens == {"sync_token": WRITE["Authorization"][7:], "read_token": READ["Authorization"][7:]}
+    assert tokens == {
+        "sync_token": WRITE["Authorization"][7:],
+        "read_token": READ["Authorization"][7:],
+        "agent_token": AGENT["Authorization"][7:],
+    }
 
     backup = web.get(f"/api/web/backups/{info['backups'][0]['id']}")
     assert backup.status_code == 200

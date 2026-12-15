@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from . import commands, config, db
+from . import agent, commands, config, db
 
 # Collections the timeline is built from. Everything else is stored as is.
 INTERVALS = "intervals"
@@ -183,6 +183,8 @@ def apply_snapshot(
         confirmed = commands.confirm_from_snapshot(conn, collections.get("kv"), now)
         if confirmed or commands.has_pending(conn):
             commands.rebuild_view(conn)
+        # What became of the agent's entries: applied, refused, or changed by the owner in the app.
+        agent.reconcile(conn, now)
 
         db.set_meta(conn, "data_as_of", str(backup_time))
         db.set_meta(conn, "last_received_at", str(now))

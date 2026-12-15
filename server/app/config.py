@@ -37,6 +37,19 @@ def read_token() -> Optional[str]:
     return token
 
 
+def agent_token() -> Optional[str]:
+    """Optional token of an agent: reads, writes its own entries and makes proposals.
+
+    It cannot upload snapshots, take the phone's commands or open the web app.
+    """
+    token = os.environ.get("TIMETO_AGENT_TOKEN", "")
+    if not token:
+        return None
+    if len(token) < MIN_TOKEN_LENGTH:
+        raise ConfigError(f"TIMETO_AGENT_TOKEN is shorter than {MIN_TOKEN_LENGTH} characters.")
+    return token
+
+
 def web_key() -> Optional[str]:
     """Secret of the owner's personal link to the web app. Without it there is no web app."""
     key = os.environ.get("TIMETO_WEB_KEY", "")

@@ -71,9 +71,66 @@ CREATE TABLE IF NOT EXISTS commands (
     status      TEXT NOT NULL DEFAULT 'pending',  -- pending | applied | failed | cancelled
     sent_at     INTEGER,              -- when the phone fetched it; from then on it cannot be edited
     done_at     INTEGER,
-    error       TEXT
+    error       TEXT,
+    source      TEXT NOT NULL DEFAULT 'web',  -- web = the owner in the browser, agent = an agent's entry
+    entry_id    INTEGER               -- the agent entry this command belongs to
 );
 CREATE INDEX IF NOT EXISTS commands_status ON commands(status);
+
+-- A stretch of time written by an agent, or by the owner accepting an agent's proposal.
+-- It becomes one or two commands: start the activity, and at the end resume what ran before.
+CREATE TABLE IF NOT EXISTS agent_entries (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    key                TEXT NOT NULL UNIQUE,   -- idempotency key from the agent
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL,
+    origin             TEXT NOT NULL,          -- agent | proposal
+    proposal_id        INTEGER,
+    activity_id        INTEGER NOT NULL,
+    start_time         INTEGER NOT NULL,
+    end_time           INTEGER,
+    return_activity_id INTEGER NOT NULL,       -- what was running before and resumes at end_time
+    reason             TEXT,
+    status             TEXT NOT NULL,          -- pending | applied | failed | changed_by_user | cancelled_by_user | withdrawn
+    error              TEXT,
+    start_interval_id  INTEGER,                -- timeline ids; negative until the phone confirms
+    end_interval_id    INTEGER,
+    final              TEXT                    -- JSON {activity_id, start, end}: what stood there after the owner's change
+);
+CREATE INDEX IF NOT EXISTS agent_entries_status ON agent_entries(status);
+CREATE INDEX IF NOT EXISTS agent_entries_start ON agent_entries(start_time);
+
+-- "Switch to X since 14:05?" The owner answers yes, yes with changes, or no.
+CREATE TABLE IF NOT EXISTS proposals (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    key           TEXT NOT NULL UNIQUE,
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL,
+    activity_id   INTEGER NOT NULL,
+    start_time    INTEGER NOT NULL,
+    end_time      INTEGER,
+    reason        TEXT,
+    expires_at    INTEGER NOT NULL,
+    status        TEXT NOT NULL,               -- pending | accepted | rejected | expired | superseded | withdrawn
+    answered_at   INTEGER,
+    answered_via  TEXT,                        -- web | phone | the channel an agent relayed the answer from
+    accepted      TEXT,                        -- JSON {activity_id, start, end} the owner agreed to
+    is_adjusted   INTEGER NOT NULL DEFAULT 0,  -- the owner changed the activity or the time
+    entry_id      INTEGER,
+    superseded_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS proposals_status ON proposals(status);
+
+-- Everything that happened to the agent's entries and proposals, in order. The agent learns from it.
+CREATE TABLE IF NOT EXISTS agent_events (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    at        INTEGER NOT NULL,
+    kind      TEXT NOT NULL,                   -- entry | proposal
+    object_id INTEGER NOT NULL,
+    key       TEXT NOT NULL,
+    status    TEXT NOT NULL,
+    detail    TEXT                             -- JSON
+);
 
 -- Full snapshots in the app's own backup format, gzip: one per day, last N days.
 CREATE TABLE IF NOT EXISTS backups (
@@ -96,9 +153,22 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+# Columns added after the first deployment: (table, column, definition).
+ADDED_COLUMNS = [
+    ("commands", "source", "TEXT NOT NULL DEFAULT 'web'"),
+    ("commands", "entry_id", "INTEGER"),
+]
+
+
 def init_db() -> None:
     conn = connect()
     try:
+        # An older database has the tables but not the newer columns, and
+        # CREATE TABLE IF NOT EXISTS leaves such a table as it is.
+        for table, column, definition in ADDED_COLUMNS:
+            existing = [row["name"] for row in conn.execute(f"PRAGMA table_info({table})")]
+            if existing and column not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
         conn.executescript(SCHEMA)
     finally:
         conn.close()

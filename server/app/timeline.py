@@ -183,6 +183,60 @@ def segments(conn: sqlite3.Connection, start: int, end: int, until: Optional[int
     return result
 
 
+def auto_marks(conn: sqlite3.Connection, before: int) -> dict[int, dict[str, Any]]:
+    """Records written by an agent and not touched by the owner since: interval id -> who and why."""
+    marks: dict[int, dict[str, Any]] = {}
+    rows = conn.execute(
+        "SELECT * FROM agent_entries WHERE status IN ('pending', 'applied') AND start_time < ? AND start_time >= ?",
+        (before, before - 60 * 86_400),
+    )
+    for row in rows:
+        for interval_id, role in ((row["start_interval_id"], "start"), (row["end_interval_id"], "return")):
+            if interval_id is not None:
+                marks[interval_id] = {
+                    "entry_id": row["id"],
+                    "role": role,  # start = the activity the agent wrote; return = what resumes after it
+                    "origin": row["origin"],  # agent = written by itself; proposal = the owner said yes
+                    "reason": row["reason"],
+                }
+    return marks
+
+
+def current_etag(conn: sqlite3.Connection) -> str:
+    """Changes whenever the running record changes: another activity, another start, confirmed by the phone."""
+    row = conn.execute("SELECT id, time, activity_id FROM intervals ORDER BY time DESC, id DESC LIMIT 1").fetchone()
+    return f"{row['id']}:{row['time']}:{row['activity_id']}" if row is not None else "none"
+
+
+def current(conn: sqlite3.Connection) -> dict[str, Any]:
+    """What is running right now, since when, and how fresh the phone's data is."""
+    tz = resolve_tz(conn, None)
+    phone = data_as_of(conn)
+    received = db.get_meta(conn, "last_received_at")
+    result: dict[str, Any] = {
+        "etag": current_etag(conn),
+        "now_ts": int(time.time()),
+        "tz": tz.key,
+        "data_as_of": _iso(phone, tz) if phone is not None else None,
+        "data_as_of_ts": phone,
+        "last_received_at_ts": int(received) if received is not None else None,
+        "agent_enabled": db.get_meta(conn, "agent_enabled") != "0",
+        "interval": None,
+    }
+    row = conn.execute("SELECT * FROM intervals ORDER BY time DESC, id DESC LIMIT 1").fetchone()
+    if row is not None:
+        result["interval"] = {
+            "interval_id": row["id"],
+            **_activity_fields(load_activities(conn), row["activity_id"]),
+            "since": _iso(row["time"], tz),
+            "since_ts": row["time"],
+            "note": notes.text_of(row["note"]),
+            "is_pending": row["command_id"] is not None,
+            "auto": auto_marks(conn, row["time"] + 1).get(row["id"]),
+        }
+    return result
+
+
 def _iso(ts: int, tz: ZoneInfo) -> str:
     return datetime.fromtimestamp(ts, tz).isoformat()
 
@@ -213,6 +267,7 @@ def timeline(
     until = known_until(conn, live)
     start, _ = day_bounds(first, tz, offset)
     _, end = day_bounds(last, tz, offset)
+    marks = auto_marks(conn, end)
     items = []
     for seg in segments(conn, start, end, until):
         items.append(
@@ -228,6 +283,7 @@ def timeline(
                 "note": seg["note"],
                 "is_running": seg["is_running"],
                 "is_pending": seg["is_pending"],
+                "auto": marks.get(seg["interval_id"]),
                 "interval_id": seg["interval_id"],
             }
         )

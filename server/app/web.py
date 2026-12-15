@@ -21,7 +21,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 
-from . import commands, config, db
+from . import agent, commands, config, db
 
 COOKIE = "timeto_session"
 COOKIE_MAX_AGE = 400 * 86_400
@@ -56,6 +56,26 @@ def require_session(request: Request) -> None:
 
 def _command_error(e: commands.CommandError) -> HTTPException:
     return HTTPException(status_code=e.status, detail=str(e))
+
+
+# The agent's refusals, in the owner's language.
+AGENT_ERRORS = {
+    "overlaps_records": "На это время уже есть другие записи",
+    "already_running": "Эта активность и так записана на это время",
+    "start_in_future": "Время в будущем",
+    "end_in_future": "Время в будущем",
+    "start_too_early": "Слишком давно: раньше начала вчерашнего дня",
+    "nothing_before": "До этого времени записей нет",
+    "unknown_activity": "Такой активности нет",
+    "bad_start": "Некорректное время",
+    "bad_end": "Конец должен быть позже начала",
+    "not_pending": "Предложение уже неактуально",
+    "not_found": "Не найдено",
+}
+
+
+def _agent_error(e: agent.AgentError) -> HTTPException:
+    return HTTPException(status_code=e.status, detail=AGENT_ERRORS.get(e.code, str(e)))
 
 
 # --- pages ---
@@ -142,7 +162,9 @@ def update_interval(interval_id: int, body: dict[str, Any] = Body(...)) -> dict[
         raise HTTPException(status_code=422, detail="Нечего менять")
     try:
         with db.writer() as conn:
+            entry = agent.entry_of_interval(conn, interval_id)
             commands.update_interval(conn, interval_id, **fields)
+            agent.owner_touched(conn, entry, None)  # from now on it is the owner's record, not the agent's
     except commands.CommandError as e:
         raise _command_error(e)
     return {"interval_id": interval_id}
@@ -152,7 +174,9 @@ def update_interval(interval_id: int, body: dict[str, Any] = Body(...)) -> dict[
 def delete_interval(interval_id: int) -> dict[str, Any]:
     try:
         with db.writer() as conn:
+            entry = agent.entry_of_interval(conn, interval_id)
             commands.delete_interval(conn, interval_id)
+            agent.owner_touched(conn, entry, interval_id)
     except commands.CommandError as e:
         raise _command_error(e)
     return {"deleted": interval_id}
@@ -166,6 +190,71 @@ def dismiss_command(command_id: int) -> dict[str, Any]:
     except commands.CommandError as e:
         raise _command_error(e)
     return {"dismissed": command_id}
+
+
+# --- the agent: proposals to answer, automatic records to undo, the switch ---
+
+
+@router.get("/api/web/agent", dependencies=[Depends(require_session)])
+def agent_info() -> dict[str, Any]:
+    with db.writer() as conn:
+        agent.expire_proposals(conn)
+        return {
+            "enabled": agent.is_enabled(conn),
+            "has_token": config.agent_token() is not None,
+            "proposals": agent.list_proposals(conn, "pending", 0, 20),
+            "recent_entries": [
+                agent.entry_json(conn, r)
+                for r in conn.execute("SELECT * FROM agent_entries ORDER BY id DESC LIMIT 20").fetchall()
+            ],
+            "recent_proposals": [
+                agent.proposal_json(r)
+                for r in conn.execute("SELECT * FROM proposals ORDER BY id DESC LIMIT 20").fetchall()
+            ],
+        }
+
+
+@router.put("/api/web/agent", dependencies=[Depends(require_session)])
+def agent_switch(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """The switch: off = the agent can read, but neither write nor propose."""
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        raise HTTPException(status_code=422, detail="enabled: true или false")
+    with db.writer() as conn:
+        agent.set_enabled(conn, enabled)
+    return {"enabled": enabled}
+
+
+@router.post("/api/web/proposals/{proposal_id}/accept", dependencies=[Depends(require_session)])
+def accept_proposal(proposal_id: int, body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    """Yes. With any of activity_id, start, end in the body: yes, but like this."""
+    fields = {k: body[k] for k in ("activity_id", "start", "end") if k in body}
+    try:
+        with db.writer() as conn:
+            return {"proposal": agent.proposal_json(agent.answer_proposal(conn, proposal_id, True, "web", **fields))}
+    except agent.AgentError as e:
+        raise _agent_error(e)
+
+
+@router.post("/api/web/proposals/{proposal_id}/reject", dependencies=[Depends(require_session)])
+def reject_proposal(proposal_id: int) -> dict[str, Any]:
+    try:
+        with db.writer() as conn:
+            return {"proposal": agent.proposal_json(agent.answer_proposal(conn, proposal_id, False, "web"))}
+    except agent.AgentError as e:
+        raise _agent_error(e)
+
+
+@router.post("/api/web/agent/entries/{entry_id}/cancel", dependencies=[Depends(require_session)])
+def cancel_agent_entry(entry_id: int) -> dict[str, Any]:
+    """Undo an automatic record: both its start and the return to the previous activity."""
+    try:
+        with db.writer() as conn:
+            return {"entry": agent.entry_json(conn, agent.cancel_by_owner(conn, entry_id))}
+    except agent.AgentError as e:
+        raise _agent_error(e)
+    except commands.CommandError as e:
+        raise _command_error(e)
 
 
 # --- looking after the server ---
@@ -211,7 +300,11 @@ def server_info() -> dict[str, Any]:
 @router.get("/api/web/tokens", dependencies=[Depends(require_session)])
 def tokens() -> dict[str, Any]:
     """What to type into the phone app and what to give to agents."""
-    return {"sync_token": config.sync_token(), "read_token": config.read_token()}
+    return {
+        "sync_token": config.sync_token(),
+        "read_token": config.read_token(),
+        "agent_token": config.agent_token(),
+    }
 
 
 @router.get("/api/web/backups/{backup_id}", dependencies=[Depends(require_session)])

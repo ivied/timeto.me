@@ -22,9 +22,11 @@ FastAPI + SQLite, one container, about 50 MB of memory.
 
 - Every endpoint except `GET /api/health` needs `Authorization: Bearer <token>`.
   The health check returns only `{"status":"ok"}`.
-- Two tokens: `TIMETO_SYNC_TOKEN` (the phone: upload and read) and the optional
-  `TIMETO_READ_TOKEN` (agents: read only). The server does not start without a
-  sync token of at least 32 characters.
+- Three tokens: `TIMETO_SYNC_TOKEN` (the phone: upload and read), the optional
+  `TIMETO_READ_TOKEN` (read only) and the optional `TIMETO_AGENT_TOKEN` (read,
+  plus the agent's own entries and proposals; it cannot upload, take the phone's
+  commands or open the web app). The server does not start without a sync token
+  of at least 32 characters.
 - The container port is bound to `127.0.0.1`. Put a reverse proxy or a tunnel
   with HTTPS in front of it. The app refuses to send the token over plain http.
 - The app account credentials (`TOKEN`, `TOKEN_PASSWORD` in the app's key-value
@@ -76,11 +78,13 @@ Three tabs:
 
 - **Сейчас** — what is running and for how long, one tap to start another
   activity, today's records; tap a record to change its activity, start or note,
-  or to delete it; add a record in the past.
+  or to delete it; add a record in the past. An agent's proposal appears here as
+  a card with three answers. Records written by an agent carry an "авто" mark:
+  tap for the reason and to undo.
 - **Отчёт** — time per activity for a day or a week.
 - **Сервер** — when the phone last synced, what is stored, changes waiting for
   the phone, daily backups to download, the address and tokens for the phone app
-  and for agents.
+  and for agents, and the switch that leaves the agent with reading only.
 
 A record made on the web shows "ждёт телефон" until the phone has taken it:
 
@@ -105,6 +109,7 @@ curl -H "$AUTH" "http://127.0.0.1:8787/api/timeline?from=2026-12-10"            
 | `GET /api/summary?from=&to=&tz=` | Seconds per activity: totals for the range and per day |
 | `GET /api/timeline?from=&to=&tz=` | Intervals with start, end, activity, parent activities and note |
 | `GET /api/activities` | Activities with their parent chain |
+| `GET /api/now?etag=&wait=` | What is running now and since when; can wait for a change |
 | `GET /api/sync/status` | When the phone last uploaded, app version, record counts |
 | `GET /api/entities` | Every synced collection with record counts |
 | `GET /api/entities/{type}` | Raw records of a collection (`tasks`, `notes`, `checklists`, …) |
@@ -126,6 +131,175 @@ How to read the numbers:
   zone is the `tz` parameter, else the zone the phone reported, else `TIMETO_TZ`.
 - Deleted records are kept and marked (`include_deleted=true` on
   `/api/entities/{type}`); they are never counted in the timeline.
+
+## Agent API
+
+For a program that watches what the owner is doing and fills the places where
+he forgot to switch the activity. Authenticate with
+`Authorization: Bearer $TIMETO_AGENT_TOKEN`. All times are unix seconds.
+
+What the agent can and cannot do:
+
+- It writes **entries** (a stretch of time, written at once) and **proposals**
+  (a question the owner answers). It cannot create activities: pick an id from
+  `GET /api/activities`.
+- It changes and deletes only its own entries. Records the owner made by hand
+  are out of its reach, and so is anything of its own that the owner has
+  touched or accepted.
+- The phone stays the source of truth: an entry goes to the phone as commands,
+  like a change made on the web, and is `pending` until the phone confirms it.
+- Nothing is added to the interval's note. The reason lives on the server and
+  is shown in the web app behind the "авто" mark.
+- The owner can switch the agent off in the web app (Сервер → Агент). Then
+  every write answers `403` with code `agent_disabled`; reading goes on, and
+  `GET /api/now` says `"agent_enabled": false`.
+
+### What is running now
+
+`GET /api/now` (any token) — cheap, one row:
+
+```json
+{
+  "etag": "5934:1797299560:12",
+  "interval": {
+    "interval_id": 5934, "activity_id": 12, "activity": "Work", "activity_path": ["Work"],
+    "since": "2026-12-14T22:52:40-03:00", "since_ts": 1797299560,
+    "note": null, "is_pending": false, "auto": null
+  },
+  "data_as_of": "2026-12-14T23:17:05-03:00", "data_as_of_ts": 1797301025,
+  "last_received_at_ts": 1797301026, "now_ts": 1797301100,
+  "tz": "America/Argentina/Buenos_Aires", "agent_enabled": true
+}
+```
+
+- `data_as_of` is when the phone last spoke. If it is old, the phone may have
+  switched since and the server does not know yet.
+- `GET /api/now?etag=<etag>&wait=50` holds the request until the running record
+  is no longer the one with this etag (the owner switched by hand, or the phone
+  confirmed a pending record), or until `wait` seconds pass (50 at most). Loop
+  on it to notice a manual switch within a second.
+- `auto` is set when the running record was written by an agent:
+  `{entry_id, role, origin, reason}`.
+
+### Entries
+
+`POST /api/agent/entries`
+
+```json
+{"key": "xcode-2026-12-14T14:05", "activity_id": 12, "start": 1797267900, "end": 1797270000,
+ "reason": "14:05–14:40 в окне Xcode проект X"}
+```
+
+- `key` — idempotency key, up to 200 characters. The same key always returns
+  the same entry (`"created": false`) and writes nothing twice, whatever else
+  is in the body.
+- `end` is optional. With it, the server writes two records in one operation:
+  the activity starts at `start`, and whatever was recorded before `start`
+  resumes at `end` (`return_activity_id` in the answer). Without it the
+  activity runs until the next record.
+- `reason` — up to 500 characters, shown to the owner.
+
+Rules, each with its error `code`:
+
+| Code | Status | Meaning |
+|---|---|---|
+| `start_in_future`, `end_in_future` | 422 | Nothing may be written ahead of time |
+| `start_too_early` | 422 | `start` is before the start of yesterday (the app's day, the owner's time zone); `earliest_start` is in the answer |
+| `overlaps_records` | 409 | Other records start inside `[start, end]`; `conflicts` lists them. Someone has already said what happened there: write around them |
+| `already_running` | 409 | This activity is already the one recorded at `start` |
+| `nothing_before` | 422 | Nothing was tracked before `start` |
+| `unknown_activity`, `bad_*`, `unknown_field` | 422 | The request itself is wrong |
+| `agent_disabled` | 403 | The owner switched the agent off |
+
+Errors come as `{"detail": {"code": "...", "message": "...", ...}}`.
+
+`PATCH /api/agent/entries/{id}` with any of `activity_id`, `start`, `end`,
+`reason` corrects the agent's own entry under the same rules. An open entry can
+get an `end`; an `end` cannot be removed. `DELETE /api/agent/entries/{id}` takes
+the entry back. Both answer `409`:
+
+- `not_yours` — the owner changed, undid or accepted it; it is his now;
+- `taken_by_phone` — the phone is applying it this very moment; retry after
+  its next sync (watch `GET /api/agent/events`).
+
+`GET /api/agent/entries/{id}`, `GET /api/agent/entries?status=&after_id=&limit=`.
+
+An entry's `status`:
+
+| Status | Meaning |
+|---|---|
+| `pending` | Waiting for the phone. `taken_by_phone` tells whether it has fetched it |
+| `applied` | On the phone exactly as written |
+| `failed` | The phone refused it (`error`). If it had applied half, the server took that half back |
+| `changed_by_user` | The owner changed the record, in the app or on the web. `final` is what stands there now: `{activity_id, start, end}` |
+| `cancelled_by_user` | The owner undid or deleted it |
+| `withdrawn` | The agent took it back |
+
+Changes made in the app are noticed for 7 days after an entry's start.
+
+### Proposals
+
+`POST /api/agent/proposals`
+
+```json
+{"key": "switch-2026-12-14T14:05", "activity_id": 12, "start": 1797267900,
+ "reason": "20 минут в Xcode", "expires_at": 1797269700}
+```
+
+Same fields and rules as an entry, plus `expires_at` (within 24 hours; 15
+minutes from now if left out). A proposal that could not be written as an entry
+is refused straight away with the same codes. A new proposal whose time overlaps
+a pending one replaces it (`superseded`).
+
+The owner sees a card in the web app and answers yes, yes with another activity
+or start, or no. A yes becomes an entry with `"origin": "proposal"`; it is the
+owner's record, and the agent can neither change nor delete it.
+
+If the owner answers somewhere else — in a messenger, say — pass his answer on:
+
+`POST /api/agent/proposals/{id}/answer`
+
+```json
+{"answer": "accept", "via": "telegram", "start": 1797267600}
+```
+
+`answer` is `accept` or `reject`; `via` names the channel; `activity_id`,
+`start`, `end` are what he changed. This is for the owner's own answer only: to
+write without asking, use an entry.
+
+`DELETE /api/agent/proposals/{id}` withdraws a pending proposal.
+`GET /api/agent/proposals/{id}`, `GET /api/agent/proposals?status=&after_id=&limit=`.
+
+A proposal's `status`: `pending`, `accepted`, `rejected`, `expired`,
+`superseded`, `withdrawn`. An accepted one carries exactly what the owner agreed
+to: `accepted: {activity_id, start, end}`, `is_adjusted` (he changed
+something), `answered_via`, `entry_id`.
+
+### What became of them
+
+`GET /api/agent/events?after=<last id seen>&wait=50&limit=100` — every change
+of state of the agent's entries and proposals, oldest first. With `wait` the
+request is held until there is a newer event.
+
+```json
+{"events": [
+  {"id": 41, "at": 1797270100, "kind": "proposal", "object_id": 7, "key": "switch-…", "status": "accepted",
+   "detail": {"accepted": {"activity_id": 9, "start": 1797267600, "end": null},
+              "is_adjusted": true, "entry_id": 15, "via": "web"}},
+  {"id": 42, "at": 1797270160, "kind": "entry", "object_id": 15, "key": "proposal:7", "status": "applied", "detail": null},
+  {"id": 43, "at": 1797279000, "kind": "entry", "object_id": 15, "key": "proposal:7", "status": "changed_by_user",
+   "detail": {"final": {"activity_id": 9, "start": 1797267000, "end": 1797271200}}}
+]}
+```
+
+Keep the id of the last event and ask for what came after it.
+
+### In the timeline
+
+`/api/timeline` items carry `auto`: `null` for records made by hand, otherwise
+`{entry_id, role, origin, reason}` — `role` is `start` (the activity that was
+written) or `return` (what resumes after it), `origin` is `agent` or
+`proposal`. The mark goes away once the owner changes the record.
 
 ## Uploading
 

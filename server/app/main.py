@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import gzip
-import hmac
 import json
 import time
 import zlib
@@ -18,7 +17,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
-from . import commands, config, db, ingest, timeline, web
+from . import agent_api, commands, config, db, ingest, timeline, web
+from .auth import require_read, require_write
 
 
 @asynccontextmanager
@@ -27,6 +27,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     config.sync_token()
     config.read_token()
     config.web_key()
+    config.agent_token()
     db.init_db()
     yield
 
@@ -34,6 +35,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 # No /docs and no /openapi.json: nothing is served without a token.
 app = FastAPI(title="TimeTo Sync Server", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(web.router)
+app.include_router(agent_api.router)
 
 
 @app.middleware("http")
@@ -50,33 +52,6 @@ async def security_headers(request: Request, call_next):  # type: ignore[no-unty
     if request.url.scheme == "https":
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
     return response
-
-
-def _bearer(request: Request) -> str:
-    header = request.headers.get("authorization", "")
-    scheme, _, token = header.partition(" ")
-    if scheme.lower() != "bearer" or not token:
-        raise HTTPException(status_code=401, detail="bearer token required", headers={"WWW-Authenticate": "Bearer"})
-    return token.strip()
-
-
-def _same(a: str, b: str) -> bool:
-    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
-
-
-def require_write(request: Request) -> None:
-    if not _same(_bearer(request), config.sync_token()):
-        raise HTTPException(status_code=403, detail="this token cannot upload")
-
-
-def require_read(request: Request) -> None:
-    if web.has_session(request):
-        return  # the owner's browser
-    token = _bearer(request)
-    read_token = config.read_token()
-    if _same(token, config.sync_token()) or (read_token is not None and _same(token, read_token)):
-        return
-    raise HTTPException(status_code=403, detail="invalid token")
 
 
 @app.get("/api/health")
