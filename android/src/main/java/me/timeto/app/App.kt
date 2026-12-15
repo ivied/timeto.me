@@ -21,5 +21,6 @@ class App : Application() {
             flavor = BuildConfig.FLAVOR,
         )
         ServerSyncAndroid.init()
+        AppUpdate.checkInBackground()
     }
 }

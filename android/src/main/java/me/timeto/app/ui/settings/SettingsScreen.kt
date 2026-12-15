@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import me.timeto.app.AppUpdate
+import me.timeto.app.AppUpdateActivity
 import me.timeto.app.LiveUpdatesUtils
 import me.timeto.app.NotificationsUtils
 import me.timeto.app.askAQuestion
@@ -678,7 +680,7 @@ fun SettingsScreen(
                 FormButton(
                     title = "Server Sync",
                     isFirst = true,
-                    isLast = true,
+                    isLast = !AppUpdate.isAvailable,
                     note = serverSyncState.statusNote(),
                     withArrow = true,
                     onClick = {
@@ -687,6 +689,19 @@ fun SettingsScreen(
                         }
                     },
                 )
+
+                if (AppUpdate.isAvailable) {
+                    FormButton(
+                        title = "App Update",
+                        isFirst = false,
+                        isLast = true,
+                        note = "Build ${AppUpdate.currentBuild}",
+                        withArrow = true,
+                        onClick = {
+                            context.startActivity(Intent(context, AppUpdateActivity::class.java))
+                        },
+                    )
+                }
             }
 
             //

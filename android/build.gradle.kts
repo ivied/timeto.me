@@ -34,6 +34,10 @@ android {
         versionName = "2026.12.11"
         if (personalAppIdSuffix != null)
             applicationIdSuffix = personalAppIdSuffix
+        // Set by the fork's GitHub Actions: the build number and where newer builds
+        // are published. Without them the app does not look for updates.
+        buildConfigField("int", "PERSONAL_BUILD", personalProp("TIMETO_BUILD_NUMBER") ?: "0")
+        buildConfigField("String", "UPDATE_REPO", "\"${personalProp("TIMETO_UPDATE_REPO") ?: ""}\"")
     }
 
     signingConfigs {

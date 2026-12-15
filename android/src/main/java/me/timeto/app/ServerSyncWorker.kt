@@ -27,6 +27,7 @@ class ServerSyncWorker(
         // a tap on the widget: let it reschedule them on the next resume.
         if (isChangedFromWeb)
             MyWidgetReceiver.needRestart = true
+        AppUpdate.checkAndNotifySafe()
         return Result.success()
     }
 

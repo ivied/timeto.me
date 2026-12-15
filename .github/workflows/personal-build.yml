@@ -1,6 +1,10 @@
 # Builds the fork's own Android app (with server sync) and tests the sync server.
 # The APK contains no secrets: the server address and token are typed into the app.
 #
+# When the app's code has changed, the signed APK is published as a pre-release
+# tagged sync-<version>-<build>. Installed builds look at these releases and
+# offer to update themselves (android/.../AppUpdate.kt).
+#
 # Repository secrets needed for a signed APK:
 #   TIMETO_KEYSTORE_BASE64    base64 of the keystore file
 #   TIMETO_KEYSTORE_PASSWORD  its password
@@ -14,6 +18,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: personal-build-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   server-tests:
@@ -31,13 +39,20 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write  # to publish the build as a pre-release
     env:
+      # The app compares its own number with the newest published one.
+      TIMETO_BUILD_NUMBER: ${{ github.run_number }}
+      TIMETO_UPDATE_REPO: ${{ github.repository }}
       # Installs next to the app from the store instead of replacing it.
       TIMETO_APP_ID_SUFFIX: .sync
       TIMETO_KEYSTORE_PASSWORD: ${{ secrets.TIMETO_KEYSTORE_PASSWORD }}
       TIMETO_KEY_ALIAS: ${{ secrets.TIMETO_KEY_ALIAS }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the publish step compares with the last published tag
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -59,3 +74,25 @@ jobs:
           name: timeto-sync-apk
           path: android/build/outputs/apk/base/release/*.apk
           if-no-files-found: error
+      - name: Publish for the phones
+        if: github.event_name == 'push' && env.TIMETO_KEYSTORE_FILE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(git tag --list 'sync-*' --sort=-creatordate | head -n 1)
+          if [ -n "$last" ] && git diff --quiet "$last" HEAD -- android shared gradle build.gradle.kts settings.gradle.kts gradle.properties; then
+            echo "The app has not changed since $last: nothing to publish."
+            exit 0
+          fi
+          version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/build.gradle.kts | head -n 1)
+          tag="sync-$version-${{ github.run_number }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already published."
+            exit 0
+          fi
+          cp android/build/outputs/apk/base/release/base-release.apk "timeto-$tag.apk"
+          gh release create "$tag" "timeto-$tag.apk" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "TimeTo with server sync, $version (build ${{ github.run_number }})" \
+            --notes "Personal build of the fork: upstream $version plus sync with your own server. Installed builds offer this update by themselves."
