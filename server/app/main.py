@@ -5,9 +5,11 @@ Every endpoint except the bare health check needs a bearer token.
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import hmac
 import json
+import time
 import zlib
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator, Optional
@@ -143,15 +145,33 @@ async def upload_backup(
     }
 
 
+def _phone_commands(after: int) -> list[dict[str, Any]]:
+    with db.reader() as conn:
+        if not commands.has_pending_after(conn, after):
+            return []
+    with db.writer() as conn:
+        return commands.fetch_for_phone(conn, after)
+
+
 @app.get("/api/sync/commands", dependencies=[Depends(require_write)])
-def phone_commands(after: int = Query(0, ge=0)) -> dict[str, Any]:
+async def phone_commands(
+    after: int = Query(0, ge=0),
+    wait: float = Query(0, ge=0, le=50),
+) -> dict[str, Any]:
     """Changes made on the web that the phone has to apply to its own database.
 
     after: the last command id the phone has already applied.
-    The phone confirms them through the SERVER_SYNC_STATE key of its next snapshot.
+    wait: if there is nothing yet, hold the request for up to this many seconds
+    and answer the moment a change appears. The app does this while it is on
+    screen, so a change made on the web reaches it within a second.
+    The phone confirms what it applied through the SERVER_SYNC_STATE key of its next snapshot.
     """
-    with db.writer() as conn:
-        return {"commands": commands.fetch_for_phone(conn, after)}
+    deadline = time.monotonic() + wait
+    while True:
+        found = await run_in_threadpool(_phone_commands, after)
+        if found or time.monotonic() >= deadline:
+            return {"commands": found}
+        await asyncio.sleep(0.4)
 
 
 @app.get("/api/sync/status", dependencies=[Depends(require_read)])

@@ -1,6 +1,7 @@
 package me.timeto.shared.backups
 
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
@@ -10,14 +11,18 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.serialization.json.Json
@@ -58,6 +63,13 @@ import kotlin.time.Duration.Companion.seconds
  * 2. Uploads the same JSON the app writes as a backup; the server works out
  *    what was created, changed and deleted.
  *
+ * When it runs:
+ * - at launch, when the app comes to the foreground, 20 seconds after a change;
+ * - at once when something changes on the web while the app is on screen: the
+ *   app keeps a request open and the server answers the moment there is news;
+ * - from time to time in the background, when the platform code calls
+ *   syncInBackground().
+ *
  * Off unless the platform code calls configure() with an address and a token.
  */
 object ServerSync {
@@ -87,6 +99,22 @@ object ServerSync {
     /** Sync right away: the app came to the foreground or the user asked for it. */
     fun syncNow() {
         nowTriggerFlow.update { it + 1 }
+    }
+
+    /** While the app is on screen it listens for changes made on the web. */
+    fun setForeground(isForeground: Boolean) {
+        foregroundFlow.value = isForeground
+    }
+
+    /**
+     * One sync for a background job of the platform.
+     * Returns true if changes from the web were applied to the database.
+     */
+    suspend fun syncInBackground(): Boolean {
+        initKmpDeferred.join()
+        val appliedBefore: Int = appliedCommandsCount
+        syncSafe()
+        return appliedCommandsCount != appliedBefore
     }
 
     ///
@@ -138,16 +166,31 @@ object ServerSync {
             )
         }
 
+    /**
+     * waitSeconds: the server holds the request until there is a command or the time is up.
+     */
     @Throws(Exception::class)
     internal suspend fun fetchCommands(
         config: Config,
         after: Int,
-    ): List<Command> = HttpClient().use { client ->
-        val response = client.get("${config.url}/api/sync/commands") {
-            header("Authorization", "Bearer ${config.token}")
-            parameter("after", after)
+        waitSeconds: Int = 0,
+    ): List<Command> {
+        val client = HttpClient {
+            install(HttpTimeout) {
+                val timeoutMillis: Long = (waitSeconds + 15) * 1_000L
+                requestTimeoutMillis = timeoutMillis
+                socketTimeoutMillis = timeoutMillis
+            }
         }
-        parseCommands(response.bodyOrThrow())
+        return client.use {
+            val response = it.get("${config.url}/api/sync/commands") {
+                header("Authorization", "Bearer ${config.token}")
+                parameter("after", after)
+                if (waitSeconds > 0)
+                    parameter("wait", waitSeconds)
+            }
+            parseCommands(response.bodyOrThrow())
+        }
     }
 
     @Throws(Exception::class)
@@ -185,16 +228,22 @@ object ServerSync {
     private const val STATE_KV_KEY = "SERVER_SYNC_STATE"
     private const val FAILED_COMMANDS_TO_KEEP = 20
 
+    private const val LISTEN_WAIT_SECONDS: Int = 25
+
     private val changeDebounce = 20.seconds
     private val retryDelay = 5.minutes
+    private val listenRetryDelay = 15.seconds
 
     private val localPrefixes = listOf("http://127.0.0.1", "http://localhost", "http://10.0.2.2")
     private val secretKvKeys: Set<String> = setOf(KvDb.KEY.TOKEN.name, KvDb.KEY.TOKEN_PASSWORD.name)
 
     private val configFlow = MutableStateFlow<Config?>(null)
     private val nowTriggerFlow = MutableStateFlow(0)
+    private val foregroundFlow = MutableStateFlow(false)
+    private val syncMutex = Mutex()
     private var isStarted = false
     private var lastFullTime = 0
+    private var appliedCommandsCount = 0
 
     private fun startOnce() {
         if (isStarted)
@@ -228,6 +277,39 @@ object ServerSync {
                     delay(retryDelay)
             }
         }
+        launchExIo {
+            initKmpDeferred.join()
+            combine(configFlow, foregroundFlow) { config, isForeground ->
+                config.takeIf { isForeground }
+            }.collectLatest { config ->
+                // Cancelled when the app leaves the screen or the settings change.
+                if (config != null)
+                    listenForCommands(config)
+            }
+        }
+    }
+
+    // The server answers a waiting request the moment something changes on the web.
+    private suspend fun listenForCommands(config: Config) {
+        while (true) {
+            try {
+                val lastCommandId: Int = dbIo { readState().first }
+                val commands: List<Command> = fetchCommands(
+                    config = config,
+                    after = lastCommandId,
+                    waitSeconds = LISTEN_WAIT_SECONDS,
+                )
+                // The sync itself applies them and confirms them to the server.
+                // Without the pause on failure the server would answer at once again and again.
+                if (commands.isNotEmpty() && !syncSafe())
+                    delay(listenRetryDelay)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                zlog("ServerSync listen error: $e")
+                delay(listenRetryDelay)
+            }
+        }
     }
 
     /**
@@ -238,7 +320,11 @@ object ServerSync {
      * between applying the commands and confirming them to the server.
      */
     private suspend fun syncSafe(): Boolean = withContext(NonCancellable) {
-        val config: Config = configFlow.value ?: return@withContext true
+        syncMutex.withLock { syncLocked() }
+    }
+
+    private suspend fun syncLocked(): Boolean {
+        val config: Config = configFlow.value ?: return true
         val now: Int = time()
         val isFull: Boolean = (now - lastFullTime) >= FULL_SYNC_PERIOD_SECONDS
         val intervalsLimit: Int? = if (isFull) null else PARTIAL_INTERVALS_LIMIT
@@ -246,8 +332,10 @@ object ServerSync {
         try {
             val lastCommandId: Int = dbIo { readState().first }
             val commands: List<Command> = fetchCommands(config, after = lastCommandId)
-            if (commands.isNotEmpty())
+            if (commands.isNotEmpty()) {
                 dbIo { applyCommands(commands) }
+                appliedCommandsCount += commands.size
+            }
             val json: String = Backup.create(
                 type = "sync",
                 intervalsLimit = intervalsLimit ?: Int.MAX_VALUE,
@@ -261,12 +349,12 @@ object ServerSync {
             if (isFull)
                 lastFullTime = now
             stateFlow.update { it.copy(isSyncing = false, lastSuccessTime = now, lastError = null) }
-            true
+            return true
         } catch (e: Throwable) {
             // Only the local log: reportApi() would send the server address to a third party.
             zlog("ServerSync error: $e")
             stateFlow.update { it.copy(isSyncing = false, lastError = e.message ?: e.toString()) }
-            false
+            return false
         }
     }
 

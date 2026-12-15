@@ -257,11 +257,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        ServerSync.setForeground(false)
+    }
+
     override fun onResume() {
         super.onResume()
         NotificationsUtils.cleanTimerPushes()
-        // Take the changes made in the server's web app while the app was in the background.
+        // Take the changes made in the server's web app while the app was in the
+        // background, and keep listening for new ones while the app is on screen.
         ServerSync.syncNow()
+        ServerSync.setForeground(true)
 
         if (MyWidgetReceiver.needRestart) {
             launchExIo {

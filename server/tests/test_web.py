@@ -334,3 +334,45 @@ def test_security_headers(web):
         assert headers["referrer-policy"] == "no-referrer"
         assert "frame-ancestors 'none'" in headers["content-security-policy"]
     assert "strict-transport-security" not in web.get("/").headers  # plain http in tests
+
+
+# --- the app on screen keeps a request open and gets web changes at once ---
+
+
+def test_waiting_for_commands_returns_empty_after_the_wait(web):
+    started = time.monotonic()
+    r = web.get("/api/sync/commands", headers=WRITE, params={"after": 0, "wait": 1})
+    assert r.json() == {"commands": []}
+    assert 1 <= time.monotonic() - started < 3
+
+
+def test_waiting_returns_at_once_when_a_change_is_already_there(web):
+    web.post("/api/web/intervals", json={"activity_id": 4, "time": MORNING}, headers=WEB)
+    started = time.monotonic()
+    fetched = web.get("/api/sync/commands", headers=WRITE, params={"after": 0, "wait": 30}).json()["commands"]
+    assert len(fetched) == 1 and time.monotonic() - started < 2
+    # Everything up to this id is applied: the next wait is a real wait again.
+    started = time.monotonic()
+    again = web.get("/api/sync/commands", headers=WRITE, params={"after": fetched[0]["id"], "wait": 1}).json()
+    assert again == {"commands": []} and time.monotonic() - started >= 1
+
+
+def test_a_change_made_while_the_phone_waits_arrives_within_a_second(web):
+    import threading
+
+    def log_on_the_web():
+        time.sleep(1)
+        web.post("/api/web/intervals", json={"activity_id": 4, "time": MORNING}, headers=WEB)
+
+    thread = threading.Thread(target=log_on_the_web)
+    thread.start()
+    started = time.monotonic()
+    fetched = web.get("/api/sync/commands", headers=WRITE, params={"after": 0, "wait": 30}).json()["commands"]
+    elapsed = time.monotonic() - started
+    thread.join()
+    assert [(c["op"], c["activity_id"]) for c in fetched] == [("create", 4)]
+    assert 1 <= elapsed < 3
+
+
+def test_wait_is_capped(web):
+    assert web.get("/api/sync/commands", headers=WRITE, params={"wait": 600}).status_code == 422

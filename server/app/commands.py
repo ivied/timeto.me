@@ -37,6 +37,11 @@ def has_pending(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM commands WHERE status = 'pending' LIMIT 1").fetchone() is not None
 
 
+def has_pending_after(conn: sqlite3.Connection, after: int) -> bool:
+    row = conn.execute("SELECT 1 FROM commands WHERE status = 'pending' AND id > ? LIMIT 1", (after,)).fetchone()
+    return row is not None
+
+
 def rebuild_view(conn: sqlite3.Connection) -> None:
     """The timeline = the phone's intervals + the unconfirmed web commands, in order."""
     conn.execute("DELETE FROM intervals")

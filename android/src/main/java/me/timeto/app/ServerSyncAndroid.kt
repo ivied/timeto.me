@@ -28,6 +28,7 @@ object ServerSyncAndroid {
     /** Call once at launch, after initKmpAndroid(). */
     fun init() {
         ServerSync.configure(url = url, token = token)
+        ServerSyncWorker.schedule(isEnabled = url.isNotBlank() && token.isNotBlank())
     }
 
     fun save(url: String, token: String) {
@@ -36,5 +37,6 @@ object ServerSyncAndroid {
             .putString(KEY_TOKEN, token.trim())
             .apply()
         ServerSync.configure(url = url, token = token)
+        ServerSyncWorker.schedule(isEnabled = url.isNotBlank() && token.isNotBlank())
     }
 }

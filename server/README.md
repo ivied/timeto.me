@@ -82,8 +82,13 @@ Three tabs:
   the phone, daily backups to download, the address and tokens for the phone app
   and for agents.
 
-A record made on the web shows "ждёт телефон" until the phone has taken it. The
-phone takes changes when the app is opened or anything changes in it.
+A record made on the web shows "ждёт телефон" until the phone has taken it:
+
+- within a second or two while the app is on the phone's screen (it keeps a
+  request to the server open);
+- when the app is opened;
+- about every 15 minutes while the app is in the background, later when the
+  phone is dozing. Android allows nothing more frequent without push messages.
 
 ## Reading the data
 
@@ -105,7 +110,7 @@ curl -H "$AUTH" "http://127.0.0.1:8787/api/timeline?from=2026-12-10"            
 | `GET /api/entities/{type}` | Raw records of a collection (`tasks`, `notes`, `checklists`, …) |
 | `GET /api/backup/latest` | Latest full snapshot as a file the app can restore |
 | `PUT /api/sync/backup` | Upload a snapshot (the phone) |
-| `GET /api/sync/commands?after=` | Changes made on the web, for the phone to apply |
+| `GET /api/sync/commands?after=&wait=` | Changes made on the web, for the phone to apply; `wait` holds the request until there is one |
 
 Dates are `YYYY-MM-DD`; `from` defaults to today and `to` to `from`.
 

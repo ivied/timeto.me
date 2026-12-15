@@ -504,7 +504,7 @@ document.addEventListener("visibilitychange", () => {
 });
 setInterval(() => {
   if (!document.hidden && !$("#dialog").open && state.tab === "now" && document.activeElement.id !== "start-note") guarded(loadNow);
-}, 30000);
+}, 10000);
 
 // A tab can be bookmarked: /#report, /#server.
 const initialTab = location.hash.slice(1);
