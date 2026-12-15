@@ -1,0 +1,14 @@
+services:
+  timeto-sync:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # Local only. Put a reverse proxy or a tunnel with HTTPS in front; never publish this port directly.
+      - "127.0.0.1:${TIMETO_PORT:-8787}:8080"
+    volumes:
+      - timeto-data:/data
+    mem_limit: 256m
+
+volumes:
+  timeto-data:

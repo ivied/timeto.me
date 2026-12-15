@@ -1,0 +1,232 @@
+"""Where the time went: intervals with activity names, per day and per range."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from datetime import date, datetime, timedelta
+from typing import Any, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import config, db
+
+MAX_RANGE_DAYS = 400
+
+
+class QueryError(ValueError):
+    pass
+
+
+def resolve_tz(conn: sqlite3.Connection, requested: Optional[str]) -> ZoneInfo:
+    """Time zone from the request, else the one the phone reported, else the server default."""
+    name = requested or db.get_meta(conn, "tz") or config.default_tz()
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise QueryError(f"unknown time zone: {name}")
+
+
+def day_start_offset(conn: sqlite3.Connection) -> int:
+    """The app's own 'day starts at' setting, in seconds after midnight."""
+    row = conn.execute(
+        "SELECT data FROM entities WHERE entity_type = 'kv' AND entity_id = 'DAY_START_OFFSET_SECONDS' "
+        "AND is_deleted = 0"
+    ).fetchone()
+    if row is None:
+        return 0
+    try:
+        return int(json.loads(row["data"])[1])
+    except (ValueError, TypeError, IndexError):
+        return 0
+
+
+def day_bounds(day: date, tz: ZoneInfo, offset: int) -> tuple[int, int]:
+    """Unix [start, end) of the app day: local midnight plus the day start offset."""
+    start = datetime(day.year, day.month, day.day, tzinfo=tz)
+    nxt = day + timedelta(days=1)
+    end = datetime(nxt.year, nxt.month, nxt.day, tzinfo=tz)
+    return int(start.timestamp()) + offset, int(end.timestamp()) + offset
+
+
+def today(tz: ZoneInfo, offset: int) -> date:
+    return datetime.fromtimestamp(time.time() - offset, tz).date()
+
+
+def parse_range(
+    conn: sqlite3.Connection,
+    date_from: Optional[str],
+    date_to: Optional[str],
+    tz_name: Optional[str],
+) -> tuple[date, date, ZoneInfo, int]:
+    tz = resolve_tz(conn, tz_name)
+    offset = day_start_offset(conn)
+    try:
+        first = date.fromisoformat(date_from) if date_from else today(tz, offset)
+        last = date.fromisoformat(date_to) if date_to else first
+    except ValueError:
+        raise QueryError("dates must be YYYY-MM-DD")
+    if last < first:
+        raise QueryError("'to' is before 'from'")
+    if (last - first).days >= MAX_RANGE_DAYS:
+        raise QueryError(f"range is longer than {MAX_RANGE_DAYS} days")
+    return first, last, tz, offset
+
+
+def load_activities(conn: sqlite3.Connection) -> dict[int, dict[str, Any]]:
+    """All activities, deleted ones included: old intervals may still point at them."""
+    raw: dict[int, list] = {}
+    deleted: set[int] = set()
+    for row in conn.execute("SELECT data, is_deleted FROM entities WHERE entity_type = 'activities'"):
+        item = json.loads(row["data"])
+        raw[item[0]] = item
+        if row["is_deleted"]:
+            deleted.add(item[0])
+
+    def path(activity_id: int) -> list[str]:
+        names: list[str] = []
+        seen: set[int] = set()
+        current: Optional[int] = activity_id
+        while current is not None and current in raw and current not in seen:
+            seen.add(current)
+            names.append(raw[current][3])
+            current = raw[current][1]
+        return list(reversed(names))
+
+    return {
+        activity_id: {
+            "id": activity_id,
+            "parent_id": item[1],
+            "name": item[3],
+            "path": path(activity_id),
+            "is_deleted": activity_id in deleted,
+        }
+        for activity_id, item in raw.items()
+    }
+
+
+def data_as_of(conn: sqlite3.Connection) -> Optional[int]:
+    value = db.get_meta(conn, "data_as_of")
+    return int(value) if value is not None else None
+
+
+def segments(conn: sqlite3.Connection, start: int, end: int) -> list[dict[str, Any]]:
+    """Pieces of intervals inside [start, end).
+
+    An interval lasts until the next one starts. The last interval is still
+    running; it is counted only up to the moment of the last snapshot, because
+    the server knows nothing about what happened after it.
+    """
+    known_until = data_as_of(conn)
+    if known_until is None:
+        return []
+    rows = conn.execute(
+        "SELECT * FROM intervals WHERE time <= ? ORDER BY time DESC, id DESC LIMIT 1", (start,)
+    ).fetchall()
+    rows += conn.execute(
+        "SELECT * FROM intervals WHERE time > ? AND time < ? ORDER BY time, id", (start, end)
+    ).fetchall()
+    following = conn.execute(
+        "SELECT time FROM intervals WHERE time >= ? ORDER BY time, id LIMIT 1", (end,)
+    ).fetchone()
+
+    result = []
+    for index, row in enumerate(rows):
+        if index + 1 < len(rows):
+            interval_end, running = rows[index + 1]["time"], False
+        elif following is not None:
+            interval_end, running = following["time"], False
+        else:
+            interval_end, running = known_until, True
+        seg_start = max(row["time"], start)
+        seg_end = min(interval_end, end)
+        if seg_end <= seg_start:
+            continue
+        result.append(
+            {
+                "interval_id": row["id"],
+                "activity_id": row["activity_id"],
+                "note": row["note"],
+                "start": seg_start,
+                "end": seg_end,
+                "seconds": seg_end - seg_start,
+                "is_running": running,
+            }
+        )
+    return result
+
+
+def _iso(ts: int, tz: ZoneInfo) -> str:
+    return datetime.fromtimestamp(ts, tz).isoformat()
+
+
+def _activity_fields(activities: dict[int, dict[str, Any]], activity_id: int) -> dict[str, Any]:
+    activity = activities.get(activity_id)
+    if activity is None:
+        return {"activity_id": activity_id, "activity": None, "activity_path": []}
+    return {"activity_id": activity_id, "activity": activity["name"], "activity_path": activity["path"]}
+
+
+def _header(conn: sqlite3.Connection, first: date, last: date, tz: ZoneInfo, offset: int) -> dict[str, Any]:
+    known_until = data_as_of(conn)
+    return {
+        "from": first.isoformat(),
+        "to": last.isoformat(),
+        "tz": tz.key,
+        "day_start_offset_seconds": offset,
+        "data_as_of": _iso(known_until, tz) if known_until is not None else None,
+    }
+
+
+def timeline(conn: sqlite3.Connection, first: date, last: date, tz: ZoneInfo, offset: int) -> dict[str, Any]:
+    activities = load_activities(conn)
+    start, _ = day_bounds(first, tz, offset)
+    _, end = day_bounds(last, tz, offset)
+    items = []
+    for seg in segments(conn, start, end):
+        items.append(
+            {
+                "start": _iso(seg["start"], tz),
+                "end": _iso(seg["end"], tz),
+                "seconds": seg["seconds"],
+                **_activity_fields(activities, seg["activity_id"]),
+                "note": seg["note"],
+                "is_running": seg["is_running"],
+                "interval_id": seg["interval_id"],
+            }
+        )
+    return {**_header(conn, first, last, tz, offset), "intervals": items}
+
+
+def _totals(segs: list[dict[str, Any]], activities: dict[int, dict[str, Any]]) -> tuple[int, list[dict[str, Any]]]:
+    by_activity: dict[int, int] = {}
+    for seg in segs:
+        by_activity[seg["activity_id"]] = by_activity.get(seg["activity_id"], 0) + seg["seconds"]
+    total = sum(by_activity.values())
+    rows = [
+        {
+            **_activity_fields(activities, activity_id),
+            "seconds": seconds,
+            "hours": round(seconds / 3600, 2),
+            "share": round(seconds / total, 4) if total else 0,
+        }
+        for activity_id, seconds in sorted(by_activity.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+    return total, rows
+
+
+def summary(conn: sqlite3.Connection, first: date, last: date, tz: ZoneInfo, offset: int) -> dict[str, Any]:
+    """Seconds per activity for the whole range and for every day in it."""
+    activities = load_activities(conn)
+    days = []
+    all_segs: list[dict[str, Any]] = []
+    day = first
+    while day <= last:
+        start, end = day_bounds(day, tz, offset)
+        segs = segments(conn, start, end)
+        all_segs += segs
+        total, rows = _totals(segs, activities)
+        days.append({"date": day.isoformat(), "total_seconds": total, "activities": rows})
+        day += timedelta(days=1)
+    total, rows = _totals(all_segs, activities)
+    return {**_header(conn, first, last, tz, offset), "total_seconds": total, "activities": rows, "days": days}
