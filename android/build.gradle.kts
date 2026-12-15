@@ -4,6 +4,21 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.20"
 }
 
+// A personal build of the fork: its own signing key and, optionally, its own
+// application id so it installs next to the app from the store.
+// Values come from the environment (CI) or from local.properties, never from git.
+val personalProps = java.util.Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists())
+        file.inputStream().use { load(it) }
+}
+
+fun personalProp(name: String): String? =
+    (System.getenv(name) ?: personalProps.getProperty(name))?.takeIf { it.isNotBlank() }
+
+val personalKeystoreFile: String? = personalProp("TIMETO_KEYSTORE_FILE")
+val personalAppIdSuffix: String? = personalProp("TIMETO_APP_ID_SUFFIX")
+
 android {
 
     namespace = "me.timeto.app"
@@ -15,6 +30,19 @@ android {
         targetSdk = 37
         versionCode = 629
         versionName = "2026.12.11"
+        if (personalAppIdSuffix != null)
+            applicationIdSuffix = personalAppIdSuffix
+    }
+
+    signingConfigs {
+        if (personalKeystoreFile != null) {
+            create("personal") {
+                storeFile = file(personalKeystoreFile)
+                storePassword = personalProp("TIMETO_KEYSTORE_PASSWORD")
+                keyAlias = personalProp("TIMETO_KEY_ALIAS")
+                keyPassword = personalProp("TIMETO_KEY_PASSWORD") ?: personalProp("TIMETO_KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -22,6 +50,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            if (personalKeystoreFile != null)
+                signingConfig = signingConfigs.getByName("personal")
         }
     }
 

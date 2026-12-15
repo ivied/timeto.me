@@ -68,6 +68,7 @@ import me.timeto.app.ui.task_folders.TaskFoldersFormFs
 import me.timeto.app.ui.timer.TimerSheet
 import me.timeto.shared.*
 import me.timeto.shared.backups.Backup
+import me.timeto.shared.backups.ServerSync
 import me.timeto.shared.vm.settings.SettingsVm
 import me.timeto.shared.performUi
 import java.io.BufferedReader
@@ -661,6 +662,29 @@ fun SettingsScreen(
                     withArrow = true,
                     onClick = {
                         context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+                    },
+                )
+            }
+
+            //
+            // Server Sync
+
+            item {
+
+                FormPaddingSectionSection()
+
+                val serverSyncState = ServerSync.stateFlow.collectAsState().value
+
+                FormButton(
+                    title = "Server Sync",
+                    isFirst = true,
+                    isLast = true,
+                    note = serverSyncState.statusNote(),
+                    withArrow = true,
+                    onClick = {
+                        navigationFs.push {
+                            SettingsServerSyncFs()
+                        }
                     },
                 )
             }

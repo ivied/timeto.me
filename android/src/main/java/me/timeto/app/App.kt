@@ -20,5 +20,6 @@ class App : Application() {
             version = BuildConfig.VERSION_NAME,
             flavor = BuildConfig.FLAVOR,
         )
+        ServerSyncAndroid.init()
     }
 }

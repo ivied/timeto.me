@@ -58,6 +58,7 @@ import me.timeto.shared.LiveActivity
 import me.timeto.shared.NotificationAlarm
 import me.timeto.shared.NotificationsPermission
 import me.timeto.shared.backups.AutoBackup
+import me.timeto.shared.backups.ServerSync
 import me.timeto.shared.ShortcutPerformer
 import me.timeto.shared.keepScreenOnStateFlow
 import me.timeto.shared.launchExIo
@@ -259,6 +260,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         NotificationsUtils.cleanTimerPushes()
+        // Take the changes made in the server's web app while the app was in the background.
+        ServerSync.syncNow()
 
         if (MyWidgetReceiver.needRestart) {
             launchExIo {
