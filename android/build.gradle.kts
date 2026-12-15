@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     kotlin("android")
     id("com.android.application")
@@ -7,7 +9,7 @@ plugins {
 // A personal build of the fork: its own signing key and, optionally, its own
 // application id so it installs next to the app from the store.
 // Values come from the environment (CI) or from local.properties, never from git.
-val personalProps = java.util.Properties().apply {
+val personalProps = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists())
         file.inputStream().use { load(it) }
