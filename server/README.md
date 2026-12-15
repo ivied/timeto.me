@@ -205,13 +205,29 @@ Rules, each with its error `code`:
 |---|---|---|
 | `start_in_future`, `end_in_future` | 422 | Nothing may be written ahead of time |
 | `start_too_early` | 422 | `start` is before the start of yesterday (the app's day, the owner's time zone); `earliest_start` is in the answer |
-| `overlaps_records` | 409 | Other records start inside `[start, end]`; `conflicts` lists them. Someone has already said what happened there: write around them |
-| `already_running` | 409 | This activity is already the one recorded at `start` |
+| `overlaps_records` | 409 | Other records start inside the stretch, or the owner's record starts exactly at `start`; `conflicts` lists them. Someone has already said what happened there: write around them |
+| `already_running` | 409 | This activity is already the one recorded at `start` or just before it; extend that stretch instead |
 | `nothing_before` | 422 | Nothing was tracked before `start` |
 | `unknown_activity`, `bad_*`, `unknown_field` | 422 | The request itself is wrong |
 | `agent_disabled` | 403 | The owner switched the agent off |
 
 Errors come as `{"detail": {"code": "...", "message": "...", ...}}`.
+
+Stretches may touch, so a whole day can be written as a chain
+`[A, B] [B, C] [C, D]`, in any order:
+
+- A record that starts exactly at `end` is not inside the stretch. The stretch
+  ends there and no return record is written, whoever made that record.
+- If the record exactly at `start` is the return record of an earlier stretch
+  (written by this server, not by the owner), the new stretch takes it over: the
+  same moment, another activity. `return_activity_id` of the new stretch is what
+  the earlier one was returning to, so the end of the chain goes back to what
+  was recorded before the chain began.
+- When a link is undone or withdrawn, its neighbours keep their ends: the time
+  it covered goes back to what was recorded before the chain.
+- A stretch that ends on its neighbour's start has no end of its own to move:
+  `PATCH` of its `end` answers `409` `joined`. Its activity and start can still
+  be corrected.
 
 `PATCH /api/agent/entries/{id}` with any of `activity_id`, `start`, `end`,
 `reason` corrects the agent's own entry under the same rules. An open entry can
@@ -249,7 +265,10 @@ Changes made in the app are noticed for 7 days after an entry's start.
 Same fields and rules as an entry, plus `expires_at` (within 24 hours; 15
 minutes from now if left out). A proposal that could not be written as an entry
 is refused straight away with the same codes. A new proposal whose time overlaps
-a pending one replaces it (`superseded`).
+a pending one replaces it (`superseded`); proposals that only touch do not, so a
+day can be proposed as a chain of stretches with ends. An open proposal (no
+`end`) reaches to the present and replaces every pending one after its start:
+use it for "what is happening now", not for the past.
 
 The owner sees a card in the web app and answers yes, yes with another activity
 or start, or no. A yes becomes an entry with `"origin": "proposal"`; it is the

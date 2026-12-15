@@ -29,18 +29,11 @@ def get_entry(client, entry_id):
     return client.get(f"/api/agent/entries/{entry_id}", headers=AGENT).json()["entry"]
 
 
-def feed(client, **params):
-    """Today's and yesterday's records, oldest first: (activity, auto role or None, is_pending)."""
-    rows = []
-    for day_offset in (1, 0):
-        day = time.strftime("%Y-%m-%d", time.gmtime(time.time() - day_offset * 86400))
-        rows += client.get("/api/timeline", headers=READ, params={"from": day, "tz": "UTC"}).json()["intervals"]
-    seen, result = set(), []
-    for r in rows:
-        if r["interval_id"] not in seen:
-            seen.add(r["interval_id"])
-            result.append(r)
-    return result
+def feed(client):
+    """Yesterday's and today's records as one range, oldest first."""
+    day = lambda offset: time.strftime("%Y-%m-%d", time.gmtime(time.time() - offset * 86400))
+    r = client.get("/api/timeline", headers=READ, params={"from": day(1), "to": day(0), "tz": "UTC"})
+    return r.json()["intervals"]
 
 
 def shape(rows):
@@ -182,7 +175,7 @@ def test_starting_what_runs_right_now(recent, now):
         ({"activity_id": OTHER, "start": "T-4h"}, 409, "already_running"),       # Other is what is recorded there
         ({"activity_id": MASSAGE, "start": "T-6h", "end": "T-4h"}, 409, "overlaps_records"),  # Other starts at T-5h
         ({"activity_id": MASSAGE, "start": "T-5h"}, 409, "overlaps_records"),    # exactly on a record
-        ({"activity_id": MASSAGE, "start": "T-4h", "end": "T-1h"}, 409, "overlaps_records"),
+        ({"activity_id": MASSAGE, "start": "T-4h", "end": "T-0h"}, 409, "overlaps_records"),   # Writing starts at T-1h
         ({"activity_id": MASSAGE, "start": "T-4h", "note": "x"}, 422, "unknown_field"),
     ],
 )
@@ -657,3 +650,141 @@ def test_a_database_from_before_the_agent_is_upgraded_in_place(tmp_path, monkeyp
     conn = sqlite3.connect(path)
     assert conn.execute("SELECT source, entry_id, op FROM commands").fetchall() == [("web", None, "create")]
     assert conn.execute("SELECT COUNT(*) FROM agent_entries").fetchone() == (0,)
+
+
+# --- stretches that touch: a whole day as a chain ---
+
+
+def chain(client):
+    return [(r["activity"], r["seconds"], (r["auto"] or {}).get("role")) for r in feed(client)][1:-1]
+
+
+def test_a_day_is_written_as_a_chain_of_touching_stretches(recent, now):
+    c = recent.client
+    a, b, d, e = now - 4 * H, now - 3 * H - 1800, now - 3 * H, now - 2 * H
+    first = entry(c, "c1", MASSAGE, a, b).json()["entry"]
+    recent.sync()
+    # The next stretch starts exactly where the first one ends.
+    r = entry(c, "c2", WORK, b, d)
+    assert r.status_code == 200, r.text
+    second = r.json()["entry"]
+    assert second["return_activity_id"] == OTHER  # not Massage: what the first stretch was returning to
+    third = entry(c, "c3", SLEEP, d, e).json()["entry"]
+    assert chain(c) == [
+        ("Other", H, None), ("Massage", 1800, "start"), ("Work", 1800, "start"), ("Sleep", H, "start"), ("Other", H, "return"),
+    ]
+    taken = recent.sync()
+    # The return record of the first stretch became the start of the second, on the phone too.
+    assert [(x["op"], x["time"], x["activity_id"]) for x in taken] == [
+        ("update", b, WORK),      # the return record the phone already had
+        ("create", d, SLEEP),     # the second stretch's return record, taken over before it was ever sent
+        ("create", e, OTHER),
+    ]
+    assert [get_entry(c, x["id"])["status"] for x in (first, second, third)] == ["applied"] * 3
+    assert len(recent.intervals) == 3 + 4  # four records for three stretches, none doubled
+    recent.upload()
+    recent.upload()
+    assert [get_entry(c, x["id"])["status"] for x in (first, second, third)] == ["applied"] * 3  # and it stays so
+
+
+def test_a_chain_goes_through_even_when_the_phone_confirmed_each_link(recent, now):
+    c = recent.client
+    a, b, d = now - 4 * H, now - 3 * H - 1800, now - 3 * H
+    first = entry(c, "c1", MASSAGE, a, b).json()["entry"]
+    recent.sync()
+    second = entry(c, "c2", WORK, b, d).json()["entry"]
+    taken = recent.sync()
+    assert [(x["op"], x["time"], x["activity_id"]) for x in taken] == [("update", b, WORK), ("create", d, OTHER)]
+    assert [get_entry(c, x["id"])["status"] for x in (first, second)] == ["applied", "applied"]
+    assert chain(c) == [("Other", H, None), ("Massage", 1800, "start"), ("Work", 1800, "start"), ("Other", 2 * H, "return")]
+
+
+def test_links_can_be_written_in_any_order(recent, now):
+    c = recent.client
+    a, b, d = now - 4 * H, now - 3 * H - 1800, now - 3 * H
+    later = entry(c, "later", WORK, b, d).json()["entry"]
+    earlier = entry(c, "earlier", MASSAGE, a, b)  # ends exactly where the later one starts
+    assert earlier.status_code == 200, earlier.text
+    assert chain(c) == [("Other", H, None), ("Massage", 1800, "start"), ("Work", 1800, "start"), ("Other", 2 * H, "return")]
+    assert len(recent.sync()) == 3  # no return record for the earlier one: the later one's start is its end
+    assert [get_entry(c, x["id"])["status"] for x in (later, earlier.json()["entry"])] == ["applied", "applied"]
+
+
+def test_undoing_a_link_keeps_the_rest_of_the_chain(recent, now):
+    c = recent.client
+    a, b, d = now - 4 * H, now - 3 * H - 1800, now - 3 * H
+    first = entry(c, "c1", MASSAGE, a, b).json()["entry"]
+    second = entry(c, "c2", WORK, b, d).json()["entry"]
+    recent.sync()
+    # The owner undoes the second: the first keeps its end, the time after it goes back to Other.
+    assert c.post(f"/api/web/agent/entries/{second['id']}/cancel", headers=WEB).status_code == 200
+    assert chain(c) == [("Other", H, None), ("Massage", 1800, "start"), ("Other", 3 * H - 1800, "return")]
+    recent.sync()
+    assert chain(c) == [("Other", H, None), ("Massage", 1800, "start"), ("Other", 3 * H - 1800, "return")]
+    assert get_entry(c, first["id"])["status"] == "applied"
+    # And the place is free again.
+    assert entry(c, "c2-again", SLEEP, b, d).status_code == 200
+
+
+def test_undoing_the_first_link_leaves_the_second(recent, now):
+    c = recent.client
+    a, b, d = now - 4 * H, now - 3 * H - 1800, now - 3 * H
+    first = entry(c, "c1", MASSAGE, a, b).json()["entry"]
+    second = entry(c, "c2", WORK, b, d).json()["entry"]
+    recent.sync()
+    assert c.delete(f"/api/agent/entries/{first['id']}", headers=AGENT).status_code == 200
+    recent.sync()
+    assert chain(c) == [("Other", H + 1800, None), ("Work", 1800, "start"), ("Other", 2 * H, "return")]
+    assert get_entry(c, second["id"])["status"] == "applied"
+
+
+def test_a_stretch_may_end_on_the_owners_record_but_not_start_on_it(recent, now):
+    c = recent.client
+    # Writing was started by hand an hour ago.
+    r = entry(c, "to-manual", MASSAGE, now - 2 * H, now - 1 * H)
+    assert r.status_code == 200, r.text
+    assert chain(c)[-1] == ("Massage", H, "start")
+    assert [(x["op"], x["time"]) for x in recent.sync()] == [("create", now - 2 * H)]  # nothing is written at its end
+    assert [i for i in recent.intervals if i[0] == 52] == [[52, now - 1 * H, WRITING, "essay #t2700"]]  # his record is untouched
+    r = entry(c, "on-manual", MASSAGE, now - 1 * H, now - 1800)
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "overlaps_records")
+    r = entry(c, "on-start", SLEEP, now - 2 * H, now - 90 * 60)  # exactly on the start of the agent's own stretch
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "overlaps_records")
+
+
+def test_the_same_activity_twice_in_a_row_is_one_stretch(recent, now):
+    c = recent.client
+    a, b, d = now - 4 * H, now - 3 * H - 1800, now - 3 * H
+    first = entry(c, "c1", MASSAGE, a, b).json()["entry"]
+    r = entry(c, "c2", MASSAGE, b, d)
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "already_running")
+    r = entry(c, "c3", OTHER, b, d)  # Other is what resumes there anyway
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "already_running")
+    # Extending the first one is the way.
+    assert c.patch(f"/api/agent/entries/{first['id']}", json={"end": d}, headers=AGENT).status_code == 200
+
+
+def test_a_joined_stretch_cannot_have_its_end_moved_alone(recent, now):
+    c = recent.client
+    a, b, d = now - 4 * H, now - 3 * H - 1800, now - 3 * H
+    first = entry(c, "c1", MASSAGE, a, b).json()["entry"]
+    entry(c, "c2", WORK, b, d)
+    r = c.patch(f"/api/agent/entries/{first['id']}", json={"end": b + 600}, headers=AGENT)
+    assert (r.status_code, r.json()["detail"]["code"]) == (409, "joined")
+    r = c.patch(f"/api/agent/entries/{first['id']}", json={"activity_id": SLEEP, "start": a + 600}, headers=AGENT)
+    assert r.status_code == 200, r.text
+    assert chain(c)[1] == ("Sleep", 1200, "start")
+
+
+def test_a_chain_of_proposals_is_accepted_one_by_one(recent, now):
+    c = recent.client
+    a, b, d = now - 4 * H, now - 3 * H - 1800, now - 3 * H
+    p1 = propose(c, "p1", MASSAGE, a, end=b).json()["proposal"]
+    p2 = propose(c, "p2", WORK, b, end=d).json()["proposal"]
+    assert {x["id"] for x in web_agent(c)["proposals"]} == {p1["id"], p2["id"]}  # touching, not overlapping: both stay
+    assert c.post(f"/api/web/proposals/{p1['id']}/accept", headers=WEB).status_code == 200
+    recent.sync()
+    r = c.post(f"/api/web/proposals/{p2['id']}/accept", headers=WEB)
+    assert r.status_code == 200, r.text
+    recent.sync()
+    assert chain(c) == [("Other", H, None), ("Massage", 1800, "start"), ("Work", 1800, "start"), ("Other", 2 * H, "return")]

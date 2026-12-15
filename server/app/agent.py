@@ -123,18 +123,42 @@ def _check_text(name: str, value: Any, limit: int, required: bool) -> Optional[s
     return value.strip()
 
 
+class Plan:
+    """How a stretch fits into the timeline."""
+
+    def __init__(self, resumes: int, takes_over: Optional[int], needs_return: bool) -> None:
+        self.resumes = resumes            # the activity that goes on after the stretch
+        self.takes_over = takes_over      # an agent's return record sitting exactly at `start`, to be reused
+        self.needs_return = needs_return  # False when another record already starts exactly at `end`
+
+
+def _return_record_owner(conn: sqlite3.Connection, interval_id: int) -> Optional[sqlite3.Row]:
+    """The active entry whose "resume what ran before" record this is, if it is one."""
+    return conn.execute(
+        "SELECT * FROM agent_entries WHERE status IN ('pending', 'applied') AND end_interval_id = ?", (interval_id,)
+    ).fetchone()
+
+
 def _plan(
     conn: sqlite3.Connection,
     activity_id: Any,
     start: Any,
     end: Any,
     own_ids: tuple[int, ...] = (),
-) -> int:
-    """Check a stretch [start, end) of an activity. Returns the activity that resumes after it.
+    adjacent: bool = True,
+) -> Plan:
+    """Check a stretch [start, end) of an activity and work out how it joins its neighbours.
 
     The stretch may only cut into one existing record. If other records start
     inside it, the owner (or anyone) has already said what happened there, and
     that is not the agent's to overwrite.
+
+    Stretches may touch, so that a whole day can be written as a chain:
+    - a record that starts exactly at `end` is not inside the stretch; the
+      stretch simply ends there and no return record is written;
+    - if what sits exactly at `start` is the return record of an earlier
+      stretch (written by this server, not by the owner), the new stretch takes
+      that record over instead of colliding with it.
     """
     now = int(clock.time())
     if not _is_int(activity_id):
@@ -160,30 +184,55 @@ def _plan(
 
     marks = ",".join("?" * len(own_ids))
     not_own = f" AND id NOT IN ({marks})" if own_ids else ""
+
+    def rows(where: str, *args: Any) -> list[sqlite3.Row]:
+        return conn.execute(
+            f"SELECT id, time, activity_id FROM intervals WHERE {where}{not_own} ORDER BY time, id", (*args, *own_ids)
+        ).fetchall()
+
+    def conflict(found: list[sqlite3.Row]) -> AgentError:
+        return AgentError(
+            "overlaps_records",
+            "other records start inside this stretch; write around them",
+            status=409,
+            conflicts=[{"interval_id": r["id"], "start": r["time"], "activity_id": r["activity_id"]} for r in found],
+        )
+
     before = conn.execute(
         f"SELECT * FROM intervals WHERE time < ?{not_own} ORDER BY time DESC, id DESC LIMIT 1", (start, *own_ids)
     ).fetchone()
     if before is None:
         raise AgentError("nothing_before", "nothing was tracked before 'start'")
-    inside = conn.execute(
-        f"SELECT id, time, activity_id FROM intervals WHERE time >= ? AND time <= ?{not_own} ORDER BY time, id",
-        (start, end if end is not None else start, *own_ids),
-    ).fetchall()
-    if inside:
-        raise AgentError(
-            "overlaps_records",
-            "other records start inside this stretch; write around them",
-            status=409,
-            conflicts=[{"interval_id": r["id"], "start": r["time"], "activity_id": r["activity_id"]} for r in inside],
-        )
+
+    at_start = rows("time = ?", start)
+    takes_over: Optional[int] = None
+    resumes = before["activity_id"]
+    if at_start:
+        if not adjacent or len(at_start) > 1 or _return_record_owner(conn, at_start[0]["id"]) is None:
+            raise conflict(at_start)  # the owner's record, or the start of another stretch
+        takes_over = at_start[0]["id"]
+        resumes = at_start[0]["activity_id"]  # what the earlier stretch was returning to
+        if resumes == activity_id:
+            raise AgentError(
+                "already_running", "this activity is already the one recorded at 'start'", status=409, since=start
+            )
+
+    if end is not None:
+        inside = rows("time > ? AND time < ?", start, end)
+        if inside:
+            raise conflict(inside)
+    at_end = rows("time = ?", end) if end is not None else []
+    if at_end and not adjacent:
+        raise conflict(at_end)
+
     if before["activity_id"] == activity_id:
         raise AgentError(
             "already_running",
-            "this activity is already the one recorded at 'start'",
+            "this activity is already the one recorded just before 'start'; extend that stretch instead",
             status=409,
             since=before["time"],
         )
-    return before["activity_id"]
+    return Plan(resumes=resumes, takes_over=takes_over, needs_return=end is not None and not at_end)
 
 
 # --- entries ---
@@ -249,7 +298,8 @@ def create_entry(
         return existing, False
     if origin == "agent":
         _require_enabled(conn)
-    resumes = _plan(conn, activity_id, start, end)
+    plan = _plan(conn, activity_id, start, end)
+    resumes = plan.resumes
 
     now = int(clock.time())
     cur = conn.execute(
@@ -258,12 +308,24 @@ def create_entry(
         (key, now, now, origin, proposal_id, activity_id, start, end, resumes, reason),
     )
     entry_id = int(cur.lastrowid)
-    # Two commands in one transaction: start the activity, and at the end resume what ran before.
+    # One transaction: start the activity, and at the end resume what ran before.
     try:
-        start_id = commands.create_interval(conn, activity_id, time=start, source="agent", entry_id=entry_id)
+        if plan.takes_over is None:
+            start_id = commands.create_interval(conn, activity_id, time=start, source="agent", entry_id=entry_id)
+        else:
+            # The earlier stretch ends exactly here. Its return record becomes the
+            # start of this one: the same moment, another activity.
+            start_id = plan.takes_over
+            commands.update_interval(conn, start_id, activity_id=activity_id, source="agent", entry_id=entry_id)
+            conn.execute(
+                "UPDATE agent_entries SET end_interval_id = NULL, updated_at = ? WHERE end_interval_id = ?",
+                (now, start_id),
+            )
+            if start_id < 0:  # not on the phone yet: this entry now waits for that command
+                conn.execute("UPDATE commands SET entry_id = ? WHERE id = ?", (entry_id, -start_id))
         end_id = (
             commands.create_interval(conn, resumes, time=end, source="agent", entry_id=entry_id)
-            if end is not None
+            if plan.needs_return
             else None
         )
     except commands.CommandError as e:
@@ -316,7 +378,18 @@ def update_entry(
     new_reason = row["reason"] if reason is _UNSET else _check_text("reason", reason, MAX_REASON_LENGTH, False)
     if row["end_time"] is not None and new_end is None:
         raise AgentError("bad_end", "an end cannot be removed; delete the entry and write a new one")
-    resumes = _plan(conn, new_activity, new_start, new_end, own_ids=_interval_ids(row))
+    is_joined = row["end_time"] is not None and row["end_interval_id"] is None
+    if is_joined and new_end != row["end_time"]:
+        raise AgentError(
+            "joined", "this stretch ends where the next record starts; its end cannot be moved on its own", status=409
+        )
+    own = _interval_ids(row)
+    if is_joined:
+        # The record that starts exactly at its end is its boundary, not a conflict.
+        own += tuple(
+            r["id"] for r in conn.execute("SELECT id FROM intervals WHERE time = ?", (row["end_time"],)).fetchall()
+        )
+    resumes = _plan(conn, new_activity, new_start, new_end, own_ids=own, adjacent=False).resumes
 
     try:
         if (new_activity, new_start) != (row["activity_id"], row["start_time"]):
@@ -325,7 +398,9 @@ def update_entry(
                 source="agent", entry_id=entry_id,
             )
         end_id = row["end_interval_id"]
-        if end_id is None and new_end is not None:
+        if is_joined:
+            resumes = row["return_activity_id"]
+        elif end_id is None and new_end is not None:
             end_id = commands.create_interval(conn, resumes, time=new_end, source="agent", entry_id=entry_id)
         elif end_id is not None and (new_end, resumes) != (row["end_time"], row["return_activity_id"]):
             commands.update_interval(
@@ -351,12 +426,30 @@ def update_entry(
 
 
 def _remove_intervals(conn: sqlite3.Connection, row: sqlite3.Row, source: str) -> None:
-    for interval_id in (row["end_interval_id"], row["start_interval_id"]):
+    def exists(interval_id: Optional[int]) -> bool:
         if interval_id is None:
-            continue
-        if conn.execute("SELECT 1 FROM intervals WHERE id = ?", (interval_id,)).fetchone() is None:
-            continue
-        commands.delete_interval(conn, interval_id, source=source, entry_id=row["id"])
+            return False
+        return conn.execute("SELECT 1 FROM intervals WHERE id = ?", (interval_id,)).fetchone() is not None
+
+    if exists(row["end_interval_id"]):
+        commands.delete_interval(conn, row["end_interval_id"], source=source, entry_id=row["id"])
+    start_id = row["start_interval_id"]
+    if not exists(start_id):
+        return
+    # A stretch that ends exactly where this one starts has no return record of
+    # its own: this start is its boundary. Take the activity away, keep the boundary.
+    joined = conn.execute(
+        "SELECT * FROM agent_entries WHERE status IN ('pending', 'applied') AND id != ? "
+        "AND end_time = ? AND end_interval_id IS NULL",
+        (row["id"], row["start_time"]),
+    ).fetchone()
+    if joined is None:
+        commands.delete_interval(conn, start_id, source=source, entry_id=row["id"])
+    else:
+        commands.update_interval(
+            conn, start_id, activity_id=joined["return_activity_id"], source=source, entry_id=joined["id"]
+        )
+        conn.execute("UPDATE agent_entries SET end_interval_id = ? WHERE id = ?", (start_id, joined["id"]))
 
 
 def _close(
@@ -459,6 +552,12 @@ def reconcile(conn: sqlite3.Connection, now: int) -> None:
         ).fetchall()
         if any(c["status"] == "pending" for c in cmds):
             continue  # the phone has not confirmed everything yet
+        unresolved = [i for i in (row["start_interval_id"], row["end_interval_id"]) if i is not None and i < 0]
+        if any(
+            conn.execute("SELECT 1 FROM commands WHERE id = ? AND status = 'pending'", (-i,)).fetchone()
+            for i in unresolved
+        ):
+            continue  # one of its records is still on its way under another entry's name
         failed = [c for c in cmds if c["status"] == "failed"]
         was_applied = row["start_interval_id"] is not None and row["start_interval_id"] > 0
         if failed and was_applied:
@@ -487,7 +586,7 @@ def reconcile(conn: sqlite3.Connection, now: int) -> None:
             end_id = row["end_interval_id"]
             if end_id is not None and end_id < 0:
                 end_id = _phone_id_at(conn, row["end_time"], row["return_activity_id"])
-            if start_id is None or (row["end_time"] is not None and end_id is None):
+            if start_id is None or (row["end_interval_id"] is not None and end_id is None):
                 _close(conn, row, "failed", error="the phone confirmed it, but the record is not in its data")
                 continue
             conn.execute(
