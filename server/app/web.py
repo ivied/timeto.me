@@ -2,7 +2,10 @@
 
 There is no login form and there are no accounts: the owner opens a personal
 link once per browser and stays signed in. The server is on the public
-internet, so without the link nothing is served at all.
+internet, so without the link no data and no app is served.
+
+The link is https://<host>/open#<key>. The key sits after the '#', a part of the
+address browsers never send, so it does not end up in proxy or server logs.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from . import commands, config, db
 
@@ -24,6 +27,7 @@ COOKIE = "timeto_session"
 COOKIE_MAX_AGE = 400 * 86_400
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_FILES = {"app.js": "text/javascript", "app.css": "text/css", "icon.svg": "image/svg+xml"}
+NO_STORE = {"Cache-Control": "no-store"}
 
 router = APIRouter()
 
@@ -57,13 +61,31 @@ def _command_error(e: commands.CommandError) -> HTTPException:
 # --- pages ---
 
 
-@router.get("/open/{key}", include_in_schema=False)
-def open_link(key: str, request: Request) -> Response:
-    """The personal link. Sets a long-lived cookie and goes to the app."""
-    web_key = config.web_key()
-    if web_key is None or not hmac.compare_digest(key.encode("utf-8"), web_key.encode("utf-8")):
+@router.get("/open", include_in_schema=False)
+def open_page() -> Response:
+    """The page behind the personal link. It holds no data: its script trades the key for a session."""
+    if config.web_key() is None:
         raise HTTPException(status_code=404)
-    response = RedirectResponse("/", status_code=303)
+    return FileResponse(STATIC_DIR / "open.html", media_type="text/html", headers=NO_STORE)
+
+
+@router.get("/open.js", include_in_schema=False)
+def open_script() -> Response:
+    if config.web_key() is None:
+        raise HTTPException(status_code=404)
+    return FileResponse(STATIC_DIR / "open.js", media_type="text/javascript", headers=NO_STORE)
+
+
+@router.post("/api/web/session", include_in_schema=False)
+def open_session(request: Request, body: dict[str, Any] = Body(...)) -> Response:
+    """Trade the key of the personal link for a long-lived session cookie."""
+    web_key = config.web_key()
+    key = body.get("key")
+    if web_key is None:
+        raise HTTPException(status_code=404)
+    if not isinstance(key, str) or not hmac.compare_digest(key.encode("utf-8"), web_key.encode("utf-8")):
+        raise HTTPException(status_code=403, detail="Ссылка не подходит")
+    response = Response(status_code=204, headers=NO_STORE)
     response.set_cookie(
         COOKIE,
         _session_value(web_key),
@@ -72,8 +94,6 @@ def open_link(key: str, request: Request) -> Response:
         samesite="strict",
         secure=request.url.scheme == "https",
     )
-    response.headers["Referrer-Policy"] = "no-referrer"
-    response.headers["Cache-Control"] = "no-store"
     return response
 
 

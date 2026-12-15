@@ -93,7 +93,7 @@ def web(client, monkeypatch):
     monkeypatch.setenv("TIMETO_WEB_KEY", WEB_KEY)
     r = client.put("/api/sync/backup", json=snapshot(DAY, at=DAY_SNAPSHOT_AT), headers=WRITE)
     assert r.status_code == 200, r.text
-    assert client.get(f"/open/{WEB_KEY}", follow_redirects=False).status_code == 303
+    assert client.post("/api/web/session", json={"key": WEB_KEY}).status_code == 204
     return client
 
 

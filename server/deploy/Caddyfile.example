@@ -10,8 +10,4 @@ timeto.example.com {
 		Referrer-Policy "no-referrer"
 		X-Robots-Tag "noindex, nofollow"
 	}
-	# The personal link carries a secret: keep request lines out of the logs.
-	log {
-		output discard
-	}
 }

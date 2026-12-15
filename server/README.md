@@ -30,7 +30,7 @@ FastAPI + SQLite, one container, about 50 MB of memory.
 - The app account credentials (`TOKEN`, `TOKEN_PASSWORD` in the app's key-value
   table) are removed on the phone and again on the server.
 - The web app has no login form and no accounts. The owner opens a personal
-  link, `https://<host>/open/<TIMETO_WEB_KEY>`, once per browser and stays
+  link, `https://<host>/open#<TIMETO_WEB_KEY>`, once per browser and stays
   signed in for about a year. Without the link nothing is served, the page and
   its scripts included. Changing the key signs every browser out.
 - Tokens live in `.env`, which is git-ignored.
@@ -63,7 +63,9 @@ docker compose up -d --build
 ```
 
 Then put HTTPS in front of `127.0.0.1:8787`: see `deploy/Caddyfile.example`.
-The personal link is `https://<host>/open/<TIMETO_WEB_KEY>`; the phone app takes
+If Traefik already runs on the host, use `deploy/docker-compose.traefik.yml`
+instead of the default compose file; the way to run it is at its top.
+The personal link is `https://<host>/open#<TIMETO_WEB_KEY>`; the phone app takes
 `https://<host>` and `TIMETO_SYNC_TOKEN` in Settings → Server Sync.
 
 To update: `git pull && docker compose up -d --build`.

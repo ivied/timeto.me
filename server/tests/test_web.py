@@ -47,7 +47,9 @@ def commands(client):
 
 def test_no_web_app_without_a_key(day_client):
     assert day_client.get("/").status_code == 404
-    assert day_client.get(f"/open/{WEB_KEY}", follow_redirects=False).status_code == 404
+    assert day_client.get("/open").status_code == 404
+    assert day_client.get("/open.js").status_code == 404
+    assert day_client.post("/api/web/session", json={"key": WEB_KEY}).status_code == 404
 
 
 def test_personal_link_opens_the_app(client, monkeypatch):
@@ -56,11 +58,16 @@ def test_personal_link_opens_the_app(client, monkeypatch):
     assert "личную ссылку" in client.get("/").text
     for path in ("/static/app.js", "/api/web/server", "/api/web/tokens", "/api/summary"):
         assert client.get(path).status_code == 401, path
-    assert client.get("/open/wrong-key-wrong-key-wrong-key-wrong", follow_redirects=False).status_code == 404
+    # The page behind the link is public but empty; the key is traded for a session by its script.
+    opener = client.get("/open")
+    assert opener.status_code == 200 and "/open.js" in opener.text and WEB_KEY not in opener.text
+    assert client.get("/open.js").status_code == 200
+    for bad in ({"key": "wrong-key-wrong-key-wrong-key-wrong"}, {"key": None}, {}):
+        assert client.post("/api/web/session", json=bad).status_code == 403
     assert client.get("/").status_code == 401
 
-    r = client.get(f"/open/{WEB_KEY}", follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == "/"
+    r = client.post("/api/web/session", json={"key": WEB_KEY})
+    assert r.status_code == 204
     cookie = r.headers["set-cookie"]
     assert "HttpOnly" in cookie and "SameSite=strict" in cookie and WEB_KEY not in cookie
 
@@ -261,7 +268,7 @@ def test_bad_edits_are_refused(web):
 def test_the_only_interval_cannot_be_deleted(client, monkeypatch):
     monkeypatch.setenv("TIMETO_WEB_KEY", WEB_KEY)
     client.put("/api/sync/backup", json=snapshot(DAY[:1], at=DAY_SNAPSHOT_AT), headers=WRITE)
-    client.get(f"/open/{WEB_KEY}", follow_redirects=False)
+    client.post("/api/web/session", json={"key": WEB_KEY})
     assert client.delete("/api/web/intervals/10", headers=WEB).status_code == 409
 
 
@@ -317,3 +324,13 @@ def test_note_markers_survive_an_edit():
     assert notes.with_text("client A #t2700", None) == "#t2700"
     assert notes.with_text(None, "  new   note ") == "new note"
     assert notes.with_text(None, "") is None
+
+
+def test_security_headers(web):
+    for path in ("/", "/api/health", "/api/summary", "/open"):
+        headers = web.get(path).headers
+        assert headers["x-content-type-options"] == "nosniff", path
+        assert headers["x-frame-options"] == "DENY"
+        assert headers["referrer-policy"] == "no-referrer"
+        assert "frame-ancestors 'none'" in headers["content-security-policy"]
+    assert "strict-transport-security" not in web.get("/").headers  # plain http in tests

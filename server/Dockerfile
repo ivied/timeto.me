@@ -8,4 +8,4 @@ USER timeto
 ENV TIMETO_DB_PATH=/data/timeto.db
 EXPOSE 8080
 # The port is published on 127.0.0.1 only, so whatever reaches it is the reverse proxy.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips", "*"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--forwarded-allow-ips", "*", "--no-access-log"]
