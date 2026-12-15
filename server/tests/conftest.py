@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 
 SYNC_TOKEN = "test-sync-token-0123456789abcdefghijklmnop"
 READ_TOKEN = "test-read-token-0123456789abcdefghijklmnop"
+WEB_KEY = "test-web-key-0123456789abcdefghijklmnopqrs"
+WEB = {"X-Timeto-Web": "1"}  # what the web app's own script sends with every change
 WRITE = {"Authorization": f"Bearer {SYNC_TOKEN}"}
 READ = {"Authorization": f"Bearer {READ_TOKEN}"}
 
@@ -83,6 +85,16 @@ def client(tmp_path, monkeypatch):
 
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture
+def web(client, monkeypatch):
+    """Client whose browser has opened the personal link, with one full day uploaded."""
+    monkeypatch.setenv("TIMETO_WEB_KEY", WEB_KEY)
+    r = client.put("/api/sync/backup", json=snapshot(DAY, at=DAY_SNAPSHOT_AT), headers=WRITE)
+    assert r.status_code == 200, r.text
+    assert client.get(f"/open/{WEB_KEY}", follow_redirects=False).status_code == 303
+    return client
 
 
 @pytest.fixture

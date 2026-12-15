@@ -48,14 +48,32 @@ CREATE TABLE IF NOT EXISTS changes (
 );
 CREATE INDEX IF NOT EXISTS changes_sync ON changes(sync_id);
 
--- Typed copy of live intervals for time range queries.
+-- The timeline: the phone's intervals with the web changes it has not confirmed yet on top.
 CREATE TABLE IF NOT EXISTS intervals (
-    id          INTEGER PRIMARY KEY,
-    time        INTEGER NOT NULL,   -- unix start; the interval ends where the next one starts
+    id          INTEGER PRIMARY KEY,  -- the phone's id; negative = created on the web, not on the phone yet
+    time        INTEGER NOT NULL,     -- unix start; the interval ends where the next one starts
     activity_id INTEGER NOT NULL,
-    note        TEXT
+    note        TEXT,
+    command_id  INTEGER               -- the unconfirmed web command that shaped this row
 );
 CREATE INDEX IF NOT EXISTS intervals_time ON intervals(time);
+
+-- Changes made on the web. The phone fetches them, applies them to its own
+-- database and confirms them with its next snapshot.
+CREATE TABLE IF NOT EXISTS commands (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at  INTEGER NOT NULL,
+    op          TEXT NOT NULL,        -- create | update | delete
+    target_id   INTEGER,              -- the phone's interval id for update and delete
+    time        INTEGER,
+    activity_id INTEGER,
+    note        TEXT,
+    status      TEXT NOT NULL DEFAULT 'pending',  -- pending | applied | failed | cancelled
+    sent_at     INTEGER,              -- when the phone fetched it; from then on it cannot be edited
+    done_at     INTEGER,
+    error       TEXT
+);
+CREATE INDEX IF NOT EXISTS commands_status ON commands(status);
 
 -- Full snapshots in the app's own backup format, gzip: one per day, last N days.
 CREATE TABLE IF NOT EXISTS backups (

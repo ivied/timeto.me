@@ -1,12 +1,16 @@
 # TimeTo sync server
 
 A small personal server for [timeto.me](https://timeto.me). The phone uploads all
-app data to it; scripts and agents read where the time went.
+app data to it; scripts and agents read where the time went; a web app lets the
+owner log time from a browser and look after the server.
 
-- The phone is the single source of truth. Sync is one-way: phone → server.
-- The phone uploads the same JSON the app writes as its backup. The server works
-  out what was created, changed and deleted, so edits and deletions made in the
-  app reach the server.
+- The phone is the single source of truth. It uploads the same JSON the app
+  writes as its backup. The server works out what was created, changed and
+  deleted, so edits and deletions made in the app reach the server.
+- Time logged on the web becomes a command. The phone fetches it, applies it to
+  its own database and confirms it with its next upload. Until then the change
+  is laid over the phone's data and marked as pending, so the web app and the
+  agents see it at once.
 - Every collection of the backup is stored, including ones added by future app
   versions. Intervals and activities are also exposed as a timeline.
 - The latest full snapshot of each day is kept in the app's own backup format and
@@ -25,6 +29,10 @@ FastAPI + SQLite, one container, about 50 MB of memory.
   with HTTPS in front of it. The app refuses to send the token over plain http.
 - The app account credentials (`TOKEN`, `TOKEN_PASSWORD` in the app's key-value
   table) are removed on the phone and again on the server.
+- The web app has no login form and no accounts. The owner opens a personal
+  link, `https://<host>/open/<TIMETO_WEB_KEY>`, once per browser and stays
+  signed in for about a year. Without the link nothing is served, the page and
+  its scripts included. Changing the key signs every browser out.
 - Tokens live in `.env`, which is git-ignored.
 
 ## Run
@@ -43,6 +51,21 @@ set -a; . ./.env; set +a
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8787
 .venv/bin/python -m pytest
 ```
+
+## Web app
+
+Three tabs:
+
+- **Сейчас** — what is running and for how long, one tap to start another
+  activity, today's records; tap a record to change its activity, start or note,
+  or to delete it; add a record in the past.
+- **Отчёт** — time per activity for a day or a week.
+- **Сервер** — when the phone last synced, what is stored, changes waiting for
+  the phone, daily backups to download, the address and tokens for the phone app
+  and for agents.
+
+A record made on the web shows "ждёт телефон" until the phone has taken it. The
+phone takes changes when the app is opened or anything changes in it.
 
 ## Reading the data
 
@@ -64,15 +87,18 @@ curl -H "$AUTH" "http://127.0.0.1:8787/api/timeline?from=2026-12-10"            
 | `GET /api/entities/{type}` | Raw records of a collection (`tasks`, `notes`, `checklists`, …) |
 | `GET /api/backup/latest` | Latest full snapshot as a file the app can restore |
 | `PUT /api/sync/backup` | Upload a snapshot (the phone) |
+| `GET /api/sync/commands?after=` | Changes made on the web, for the phone to apply |
 
 Dates are `YYYY-MM-DD`; `from` defaults to today and `to` to `from`.
 
 How to read the numbers:
 
 - An interval lasts until the next one starts. The last interval is still running
-  and is counted only up to `data_as_of`, the moment of the last upload: the
-  server knows nothing about what happened after it. Check `data_as_of` before
-  trusting today's totals.
+  and is counted only up to the last word from the phone or the web: the server
+  knows nothing about what happened after it. Check `data_as_of` before trusting
+  today's totals, or pass `live=1` to count the running interval up to now.
+- `is_pending` marks records changed on the web that the phone has not confirmed.
+- Notes come without the app's internal markers (`#t2700` and the like).
 - A day starts at local midnight plus the app's "day start" setting. The time
   zone is the `tz` parameter, else the zone the phone reported, else `TIMETO_TZ`.
 - Deleted records are kept and marked (`include_deleted=true` on

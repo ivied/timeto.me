@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
-from . import config, db, ingest, timeline
+from . import commands, config, db, ingest, timeline, web
 
 
 @asynccontextmanager
@@ -24,12 +24,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Fail at start, not at the first request, if the tokens are missing.
     config.sync_token()
     config.read_token()
+    config.web_key()
     db.init_db()
     yield
 
 
 # No /docs and no /openapi.json: nothing is served without a token.
 app = FastAPI(title="TimeTo Sync Server", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.include_router(web.router)
 
 
 def _bearer(request: Request) -> str:
@@ -50,6 +52,8 @@ def require_write(request: Request) -> None:
 
 
 def require_read(request: Request) -> None:
+    if web.has_session(request):
+        return  # the owner's browser
     token = _bearer(request)
     read_token = config.read_token()
     if _same(token, config.sync_token()) or (read_token is not None and _same(token, read_token)):
@@ -123,6 +127,17 @@ async def upload_backup(
     }
 
 
+@app.get("/api/sync/commands", dependencies=[Depends(require_write)])
+def phone_commands(after: int = Query(0, ge=0)) -> dict[str, Any]:
+    """Changes made on the web that the phone has to apply to its own database.
+
+    after: the last command id the phone has already applied.
+    The phone confirms them through the SERVER_SYNC_STATE key of its next snapshot.
+    """
+    with db.writer() as conn:
+        return {"commands": commands.fetch_for_phone(conn, after)}
+
+
 @app.get("/api/sync/status", dependencies=[Depends(require_read)])
 def sync_status() -> dict[str, Any]:
     """Is the data fresh: when the phone last uploaded and what the server holds."""
@@ -167,14 +182,18 @@ def get_timeline(
     date_from: Optional[str] = Query(None, alias="from"),
     date_to: Optional[str] = Query(None, alias="to"),
     tz: Optional[str] = Query(None),
+    live: bool = Query(False),
 ) -> dict[str, Any]:
-    """Intervals with activity names for a range of days (default: today)."""
+    """Intervals with activity names for a range of days (default: today).
+
+    live: count the running interval up to this very moment, not up to the last word from the phone.
+    """
     with db.reader() as conn:
         try:
             first, last, zone, offset = timeline.parse_range(conn, date_from, date_to, tz)
         except timeline.QueryError as e:
             raise HTTPException(status_code=422, detail=str(e))
-        return timeline.timeline(conn, first, last, zone, offset)
+        return timeline.timeline(conn, first, last, zone, offset, live)
 
 
 @app.get("/api/summary", dependencies=[Depends(require_read)])
@@ -182,14 +201,18 @@ def get_summary(
     date_from: Optional[str] = Query(None, alias="from"),
     date_to: Optional[str] = Query(None, alias="to"),
     tz: Optional[str] = Query(None),
+    live: bool = Query(False),
 ) -> dict[str, Any]:
-    """Seconds per activity: totals for the range and per day (default: today)."""
+    """Seconds per activity: totals for the range and per day (default: today).
+
+    live: count the running interval up to this very moment, not up to the last word from the phone.
+    """
     with db.reader() as conn:
         try:
             first, last, zone, offset = timeline.parse_range(conn, date_from, date_to, tz)
         except timeline.QueryError as e:
             raise HTTPException(status_code=422, detail=str(e))
-        return timeline.summary(conn, first, last, zone, offset)
+        return timeline.summary(conn, first, last, zone, offset, live)
 
 
 @app.get("/api/activities", dependencies=[Depends(require_read)])

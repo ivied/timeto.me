@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import config, db
+from . import commands, config, db, notes
 
 MAX_RANGE_DAYS = 400
 
@@ -73,6 +73,17 @@ def parse_range(
     return first, last, tz, offset
 
 
+def _color(item: list) -> Optional[str]:
+    """The activity colour from the app ('r,g,b,a' with 0-255 parts) as a CSS colour."""
+    try:
+        r, g, b, a = (int(part) for part in str(item[9]).split(","))
+    except (IndexError, ValueError):
+        return None
+    if not all(0 <= part <= 255 for part in (r, g, b, a)):
+        return None
+    return f"rgba({r},{g},{b},{round(a / 255, 2)})"
+
+
 def load_activities(conn: sqlite3.Connection) -> dict[int, dict[str, Any]]:
     """All activities, deleted ones included: old intervals may still point at them."""
     raw: dict[int, list] = {}
@@ -89,7 +100,7 @@ def load_activities(conn: sqlite3.Connection) -> dict[int, dict[str, Any]]:
         current: Optional[int] = activity_id
         while current is not None and current in raw and current not in seen:
             seen.add(current)
-            names.append(raw[current][3])
+            names.append(notes.text_of(raw[current][3]) or raw[current][3])
             current = raw[current][1]
         return list(reversed(names))
 
@@ -97,8 +108,9 @@ def load_activities(conn: sqlite3.Connection) -> dict[int, dict[str, Any]]:
         activity_id: {
             "id": activity_id,
             "parent_id": item[1],
-            "name": item[3],
+            "name": notes.text_of(item[3]) or item[3],
             "path": path(activity_id),
+            "color": _color(item),
             "is_deleted": activity_id in deleted,
         }
         for activity_id, item in raw.items()
@@ -110,15 +122,28 @@ def data_as_of(conn: sqlite3.Connection) -> Optional[int]:
     return int(value) if value is not None else None
 
 
-def segments(conn: sqlite3.Connection, start: int, end: int) -> list[dict[str, Any]]:
+def known_until(conn: sqlite3.Connection, live: bool = False) -> Optional[int]:
+    """Up to what moment the running interval is counted.
+
+    By default: the last word from the phone or from the web, because the
+    server knows nothing about what happened after it. live=True trusts that
+    the running interval is still running right now.
+    """
+    phone = data_as_of(conn)
+    if phone is None:
+        return None
+    if live:
+        return max(phone, int(time.time()))
+    return max(phone, commands.last_command_time(conn) or 0)
+
+
+def segments(conn: sqlite3.Connection, start: int, end: int, until: Optional[int]) -> list[dict[str, Any]]:
     """Pieces of intervals inside [start, end).
 
     An interval lasts until the next one starts. The last interval is still
-    running; it is counted only up to the moment of the last snapshot, because
-    the server knows nothing about what happened after it.
+    running and is counted up to `until`.
     """
-    known_until = data_as_of(conn)
-    if known_until is None:
+    if until is None:
         return []
     rows = conn.execute(
         "SELECT * FROM intervals WHERE time <= ? ORDER BY time DESC, id DESC LIMIT 1", (start,)
@@ -137,16 +162,18 @@ def segments(conn: sqlite3.Connection, start: int, end: int) -> list[dict[str, A
         elif following is not None:
             interval_end, running = following["time"], False
         else:
-            interval_end, running = known_until, True
+            interval_end, running = until, True
         seg_start = max(row["time"], start)
         seg_end = min(interval_end, end)
-        if seg_end <= seg_start:
-            continue
+        if seg_end < seg_start or (seg_end == seg_start and not running):
+            continue  # an interval started this very second is still shown as running
         result.append(
             {
                 "interval_id": row["id"],
                 "activity_id": row["activity_id"],
-                "note": row["note"],
+                "note": notes.text_of(row["note"]),
+                "is_pending": row["command_id"] is not None,
+                "interval_start": row["time"],
                 "start": seg_start,
                 "end": seg_end,
                 "seconds": seg_end - seg_start,
@@ -168,30 +195,39 @@ def _activity_fields(activities: dict[int, dict[str, Any]], activity_id: int) ->
 
 
 def _header(conn: sqlite3.Connection, first: date, last: date, tz: ZoneInfo, offset: int) -> dict[str, Any]:
-    known_until = data_as_of(conn)
+    phone = data_as_of(conn)
     return {
         "from": first.isoformat(),
         "to": last.isoformat(),
         "tz": tz.key,
         "day_start_offset_seconds": offset,
-        "data_as_of": _iso(known_until, tz) if known_until is not None else None,
+        "data_as_of": _iso(phone, tz) if phone is not None else None,
+        "now": _iso(int(time.time()), tz),
     }
 
 
-def timeline(conn: sqlite3.Connection, first: date, last: date, tz: ZoneInfo, offset: int) -> dict[str, Any]:
+def timeline(
+    conn: sqlite3.Connection, first: date, last: date, tz: ZoneInfo, offset: int, live: bool = False
+) -> dict[str, Any]:
     activities = load_activities(conn)
+    until = known_until(conn, live)
     start, _ = day_bounds(first, tz, offset)
     _, end = day_bounds(last, tz, offset)
     items = []
-    for seg in segments(conn, start, end):
+    for seg in segments(conn, start, end, until):
         items.append(
             {
                 "start": _iso(seg["start"], tz),
                 "end": _iso(seg["end"], tz),
+                "start_ts": seg["start"],
+                "end_ts": seg["end"],
+                "interval_start_ts": seg["interval_start"],
+                "interval_start": _iso(seg["interval_start"], tz),
                 "seconds": seg["seconds"],
                 **_activity_fields(activities, seg["activity_id"]),
                 "note": seg["note"],
                 "is_running": seg["is_running"],
+                "is_pending": seg["is_pending"],
                 "interval_id": seg["interval_id"],
             }
         )
@@ -215,15 +251,18 @@ def _totals(segs: list[dict[str, Any]], activities: dict[int, dict[str, Any]]) -
     return total, rows
 
 
-def summary(conn: sqlite3.Connection, first: date, last: date, tz: ZoneInfo, offset: int) -> dict[str, Any]:
+def summary(
+    conn: sqlite3.Connection, first: date, last: date, tz: ZoneInfo, offset: int, live: bool = False
+) -> dict[str, Any]:
     """Seconds per activity for the whole range and for every day in it."""
     activities = load_activities(conn)
+    until = known_until(conn, live)
     days = []
     all_segs: list[dict[str, Any]] = []
     day = first
     while day <= last:
         start, end = day_bounds(day, tz, offset)
-        segs = segments(conn, start, end)
+        segs = segments(conn, start, end, until)
         all_segs += segs
         total, rows = _totals(segs, activities)
         days.append({"date": day.isoformat(), "total_seconds": total, "activities": rows})

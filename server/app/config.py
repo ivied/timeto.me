@@ -37,6 +37,16 @@ def read_token() -> Optional[str]:
     return token
 
 
+def web_key() -> Optional[str]:
+    """Secret of the owner's personal link to the web app. Without it there is no web app."""
+    key = os.environ.get("TIMETO_WEB_KEY", "")
+    if not key:
+        return None
+    if len(key) < MIN_TOKEN_LENGTH:
+        raise ConfigError(f"TIMETO_WEB_KEY is shorter than {MIN_TOKEN_LENGTH} characters.")
+    return key
+
+
 def default_tz() -> str:
     """Used for day boundaries until the phone reports its own time zone."""
     return os.environ.get("TIMETO_TZ", "UTC")

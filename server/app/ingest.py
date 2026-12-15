@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from . import config, db
+from . import commands, config, db
 
 # Collections the timeline is built from. Everything else is stored as is.
 INTERVALS = "intervals"
@@ -178,6 +178,11 @@ def apply_snapshot(
                 "UPDATE syncs SET created = ?, updated = ?, deleted = ? WHERE id = ?",
                 (result.created, result.updated, result.deleted, sync_id),
             )
+
+        # Web commands: the phone confirms the ones it applied inside the snapshot itself.
+        confirmed = commands.confirm_from_snapshot(conn, collections.get("kv"), now)
+        if confirmed or commands.has_pending(conn):
+            commands.rebuild_view(conn)
 
         db.set_meta(conn, "data_as_of", str(backup_time))
         db.set_meta(conn, "last_received_at", str(now))
