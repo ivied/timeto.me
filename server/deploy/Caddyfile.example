@@ -1,0 +1,17 @@
+# HTTPS in front of the sync server. Replace the host name with yours;
+# Caddy obtains and renews the certificate by itself.
+timeto.example.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:8787
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		X-Robots-Tag "noindex, nofollow"
+	}
+	# The personal link carries a secret: keep request lines out of the logs.
+	log {
+		output discard
+	}
+}

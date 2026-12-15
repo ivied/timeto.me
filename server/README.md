@@ -52,6 +52,22 @@ set -a; . ./.env; set +a
 .venv/bin/python -m pytest
 ```
 
+## Deploy on a VPS
+
+Needs Docker and a host name pointing at the VPS.
+
+```bash
+git clone https://github.com/<you>/timeto.me.git && cd timeto.me/server
+cp .env.example .env      # fill in the three secrets
+docker compose up -d --build
+```
+
+Then put HTTPS in front of `127.0.0.1:8787`: see `deploy/Caddyfile.example`.
+The personal link is `https://<host>/open/<TIMETO_WEB_KEY>`; the phone app takes
+`https://<host>` and `TIMETO_SYNC_TOKEN` in Settings → Server Sync.
+
+To update: `git pull && docker compose up -d --build`.
+
 ## Web app
 
 Three tabs:
