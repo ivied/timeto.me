@@ -24,6 +24,11 @@ MAX_CLOCK_SKEW_SECONDS = commands.MAX_CLOCK_SKEW_SECONDS
 # How long an applied entry is watched for the owner's changes.
 WATCH_SECONDS = 7 * 86_400
 
+# How many of the app's days back a stretch may start, today included:
+# what the agent writes on its own, and what the owner is asked about first.
+OWN_DAYS_BACK = 1
+CONFIRMED_DAYS_BACK = 6
+
 DEFAULT_PROPOSAL_TTL_SECONDS = 15 * 60
 MAX_PROPOSAL_TTL_SECONDS = 86_400
 
@@ -103,12 +108,17 @@ def has_events_after(conn: sqlite3.Connection, after: int) -> bool:
 # --- what an agent may write ---
 
 
-def earliest_start(conn: sqlite3.Connection) -> int:
-    """An agent may not reach further back than the start of yesterday (the app's day)."""
+def earliest_start(conn: sqlite3.Connection, confirmed: bool = False) -> int:
+    """How far back a stretch may start, counted in the app's days.
+
+    On its own an agent reaches no further than the start of yesterday. A
+    proposal is answered by the owner, so it may be about any day of the last
+    week: that is how a forgotten day gets written afterwards.
+    """
     tz = timeline.resolve_tz(conn, None)
     offset = timeline.day_start_offset(conn)
-    yesterday = timeline.today(tz, offset) - timedelta(days=1)
-    return timeline.day_bounds(yesterday, tz, offset)[0]
+    first_day = timeline.today(tz, offset) - timedelta(days=CONFIRMED_DAYS_BACK if confirmed else OWN_DAYS_BACK)
+    return timeline.day_bounds(first_day, tz, offset)[0]
 
 
 def _is_int(value: Any) -> bool:
@@ -146,6 +156,8 @@ def _plan(
     end: Any,
     own_ids: tuple[int, ...] = (),
     adjacent: bool = True,
+    confirmed: bool = False,
+    start_is_new: bool = True,
 ) -> Plan:
     """Check a stretch [start, end) of an activity and work out how it joins its neighbours.
 
@@ -173,9 +185,10 @@ def _plan(
         raise AgentError("bad_start", "'start' must be unix seconds")
     if start > now + MAX_CLOCK_SKEW_SECONDS:
         raise AgentError("start_in_future", "'start' is in the future", now=now)
-    limit = earliest_start(conn)
-    if start < limit:
-        raise AgentError("start_too_early", "'start' is before the start of yesterday", earliest_start=limit)
+    limit = earliest_start(conn, confirmed)
+    if start_is_new and start < limit:
+        days = "the last week; today and six days before it" if confirmed else "yesterday"
+        raise AgentError("start_too_early", f"'start' is before the start of {days}", earliest_start=limit)
     if end is not None:
         if not _is_int(end) or end <= start:
             raise AgentError("bad_end", "'end' must be unix seconds after 'start'")
@@ -298,7 +311,7 @@ def create_entry(
         return existing, False
     if origin == "agent":
         _require_enabled(conn)
-    plan = _plan(conn, activity_id, start, end)
+    plan = _plan(conn, activity_id, start, end, confirmed=origin == "proposal")
     resumes = plan.resumes
 
     now = int(clock.time())
@@ -389,7 +402,10 @@ def update_entry(
         own += tuple(
             r["id"] for r in conn.execute("SELECT id FROM intervals WHERE time = ?", (row["end_time"],)).fetchall()
         )
-    resumes = _plan(conn, new_activity, new_start, new_end, own_ids=own, adjacent=False).resumes
+    # Where the stretch already starts was allowed when it was written; only a new start is checked again.
+    resumes = _plan(
+        conn, new_activity, new_start, new_end, own_ids=own, adjacent=False, start_is_new=new_start != row["start_time"]
+    ).resumes
 
     try:
         if (new_activity, new_start) != (row["activity_id"], row["start_time"]):
@@ -692,7 +708,7 @@ def create_proposal(
         expires_at = now + DEFAULT_PROPOSAL_TTL_SECONDS
     if not _is_int(expires_at) or not now < expires_at <= now + MAX_PROPOSAL_TTL_SECONDS:
         raise AgentError("bad_expires_at", "'expires_at' must be unix seconds within the next 24 hours", now=now)
-    _plan(conn, activity_id, start, end)  # no point asking about what could not be written
+    _plan(conn, activity_id, start, end, confirmed=True)  # no point asking about what could not be written
 
     cur = conn.execute(
         "INSERT INTO proposals (key, created_at, updated_at, activity_id, start_time, end_time, reason, expires_at, "

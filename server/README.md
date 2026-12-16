@@ -204,7 +204,7 @@ Rules, each with its error `code`:
 | Code | Status | Meaning |
 |---|---|---|
 | `start_in_future`, `end_in_future` | 422 | Nothing may be written ahead of time |
-| `start_too_early` | 422 | `start` is before the start of yesterday (the app's day, the owner's time zone); `earliest_start` is in the answer |
+| `start_too_early` | 422 | `start` is too far back; `earliest_start` is in the answer. An entry the agent writes on its own may start no earlier than the start of yesterday. A proposal, which the owner answers, may be about today and the six days before it. Days are the app's days in the owner's time zone. Correcting an entry without moving its start is not limited |
 | `overlaps_records` | 409 | Other records start inside the stretch, or the owner's record starts exactly at `start`; `conflicts` lists them. Someone has already said what happened there: write around them |
 | `already_running` | 409 | This activity is already the one recorded at `start` or just before it; extend that stretch instead |
 | `nothing_before` | 422 | Nothing was tracked before `start` |

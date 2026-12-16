@@ -788,3 +788,61 @@ def test_a_chain_of_proposals_is_accepted_one_by_one(recent, now):
     assert r.status_code == 200, r.text
     recent.sync()
     assert chain(c) == [("Other", H, None), ("Massage", 1800, "start"), ("Work", 1800, "start"), ("Other", 2 * H, "return")]
+
+
+# --- how far back ---
+
+DAY = 86400
+
+
+@pytest.fixture
+def older(recent, now):
+    """The same phone, with a history: Work since ten days ago."""
+    recent.intervals.insert(0, [40, now - 10 * DAY, WORK, None])
+    recent.upload()
+    return recent
+
+
+def test_a_proposal_reaches_a_week_back_and_the_agent_alone_only_to_yesterday(older, now):
+    c = older.client
+    a, b = now - 3 * DAY, now - 3 * DAY + 2 * H
+    alone = entry(c, "k", MASSAGE, a, b)
+    assert (alone.status_code, alone.json()["detail"]["code"]) == (422, "start_too_early")
+    assert now - 2 * DAY - H <= alone.json()["detail"]["earliest_start"] <= now - DAY + H
+
+    late = propose(c, "p0", MASSAGE, now - 8 * DAY, end=now - 8 * DAY + H)
+    assert (late.status_code, late.json()["detail"]["code"]) == (422, "start_too_early")
+    assert now - 7 * DAY - H <= late.json()["detail"]["earliest_start"] <= now - 6 * DAY + H
+
+    p = propose(c, "p1", MASSAGE, a, end=b)  # he is asked, so the day before yesterday is fine
+    assert p.status_code == 200, p.text
+    r = c.post(f"/api/web/proposals/{p.json()['proposal']['id']}/accept", headers=WEB)
+    assert r.status_code == 200, r.text
+    assert [(x["op"], x["time"], x["activity_id"]) for x in older.sync()] == [("create", a, MASSAGE), ("create", b, WORK)]
+    assert get_entry(c, r.json()["proposal"]["entry_id"])["status"] == "applied"
+
+
+def test_the_owner_cannot_be_talked_into_a_start_beyond_the_week(older, now):
+    c = older.client
+    p = propose(c, "p1", MASSAGE, now - 3 * DAY, end=now - 3 * DAY + H).json()["proposal"]
+    r = c.post(f"/api/web/proposals/{p['id']}/accept", json={"start": now - 9 * DAY}, headers=WEB)
+    assert r.status_code == 422 and "давно" in r.json()["detail"]
+    assert c.get(f"/api/agent/proposals/{p['id']}", headers=AGENT).json()["proposal"]["status"] == "pending"
+
+
+def test_an_old_stretch_is_corrected_where_it_stands_but_not_moved(recent, now, monkeypatch):
+    from app import agent
+
+    c = recent.client
+    a, b = now - 4 * H, now - 3 * H
+    e = entry(c, "k", MASSAGE, a, b).json()["entry"]["id"]
+    recent.sync()
+    monkeypatch.setattr(agent, "earliest_start", lambda conn, confirmed=False: now - H)  # days have passed
+    # Its end and its activity may still be corrected: where it starts was allowed when it was written.
+    r = c.patch(f"/api/agent/entries/{e}", json={"end": b + 600, "activity_id": WORK}, headers=AGENT)
+    assert r.status_code == 200, r.text
+    recent.sync()
+    assert (get_entry(c, e)["status"], get_entry(c, e)["end"]) == ("applied", b + 600)
+    # A new start that far back is a new claim about the past.
+    r = c.patch(f"/api/agent/entries/{e}", json={"start": a + 600}, headers=AGENT)
+    assert (r.status_code, r.json()["detail"]["code"]) == (422, "start_too_early")
